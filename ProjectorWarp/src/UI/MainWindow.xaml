@@ -382,8 +382,8 @@
           </StackPanel>
         </GroupBox>
 
-        <!-- 9. 후원 -->
-        <GroupBox Header="9. Sponsor">
+        <!-- 9. 후원 (UI 숨김) -->
+        <GroupBox Header="9. Sponsor" Visibility="Collapsed">
           <StackPanel>
             <TextBlock Style="{StaticResource Hint}"
                        Text="If Curvo earned its place in your setup, consider sponsoring it. Support goes into the work that curved-surface projection actually needs." />
