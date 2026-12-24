@@ -21,8 +21,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\s\art, C:\s\out | Out-Null
           Copy-Item ..\tmp-shots\* C:\s\art
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac C:\s\clip.mp4
           dotnet publish Curvo.csproj -c Release -o publish | Select-Object -Last 1
       - name: Drive the app
         run: |
@@ -65,23 +63,11 @@ jobs:
           }
           $dir = "$env:APPDATA\Curvo"
           function Session($name) { New-Item -ItemType Directory -Force $dir | Out-Null; Copy-Item "C:\s\art\$name.json" "$dir\last-session.json" -Force }
-          function Auto($on) { @{ autoStartProjection = $on; autoStartRetrySeconds = 60; checkForUpdatesOnStartup = $false } | ConvertTo-Json | Set-Content "$dir\app-settings.json" }
+          function Auto($on) { @{ autoStartProjection = $on; autoStartRetrySeconds = 60; checkForUpdatesOnStartup = $true } | ConvertTo-Json | Set-Content "$dir\app-settings.json" }
           try {
-            Open
-            Tab 'Window'; Shot 'x-window'; Tab 'Built-in playback'
-            Tab 'Warp'; Click 'Curved wall'; Click 'Twist'; Click 'Undo'; Tab 'Picture'; Click 'Turn right'
-            'Position','Colour','Setup','Source' | % { Tab $_ }
-            $closed = Close; $s = Get-Content "$dir\last-session.json" -Raw | ConvertFrom-Json
-            Note 'edit' "$closed shapes=$(($s.shapes | % type) -join ',') rotation=$($s.picture.rotation)"
-            $s.media.kind = 'video'; $s.media | Add-Member -Force NoteProperty path 'C:\s\clip.mp4'
-            $s | ConvertTo-Json -Depth 9 | Set-Content "$dir\last-session.json"
-            Open; Click 'Start output'; Start-Sleep 5; Note 'video' (Texts 'LIVE|Playing|/ 0:|rror|Could'); Shot 'x-video'
-            Click 'Pause'; $a = Texts '/ 0:'; Start-Sleep 1; Note 'paused' "$a -> $(Texts '/ 0:')"
-            Click 'Stop output'; Note 'stopped' (Texts '^(LIVE|OFF)$'); Note 'exit' (Close)
             Auto $true
             Session 'edit'; Open; Start-Sleep 5; Note 'auto-start' (Texts 'LIVE|Auto-start'); Tab 'Warp'; Toggle 'Edit mode (F1)'; Shot 'edit'; Close
-            Session 'shapes'; Open; Start-Sleep 5; Tab 'Warp'; Shot 'shapes'; Close
-            Session 'play'; Open; Start-Sleep 5; Shot 'play'; Close
+            Session 'play'; Open; Start-Sleep 5; $n = $script:win.FindAll($Descendants, (Cond $AE::ControlTypeProperty $CT::Button)) | ? { $_.Current.Name -like 'Next*' } | Select-Object -First 1; $n.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1; Note 'play' (Texts '^\d+ / \d+$'); Shot 'play'; Close
             Session 'setup'; Open; Start-Sleep 5; Tab 'Setup'; Shot 'setup'; Close
           } catch { Write-Host "::error title=app::$($_.Exception.Message) line $($_.InvocationInfo.ScriptLineNumber)" }
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-6) } -ErrorAction SilentlyContinue | ? { $_.Message -match 'Curvo' } | Select-Object -First 2 | % { Write-Host "::error title=crash::$($_.Message -replace '\r?\n',' ')" }
