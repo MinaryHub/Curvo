@@ -164,6 +164,9 @@ public sealed class WarpCanvas : FrameworkElement
 
         DrawText(context, _overlay.Compare ? "Comparing: warp is off (F5)" : _picture is null ? "Output is off" : "Live",
             new Point(8, 5));
+        // 도움말 풍선은 끌어야 할 핸들을 가린다. 아직 아무것도 고르지 않았을 때만 여백에 적어 둔다.
+        if (!_overlay.Compare && _overlay is { SelectedCorner: < 0, SelectedControlPoints.IsEmpty: true })
+            DrawText(context, "Drag a handle · drag a box to select several · arrow keys to nudge", new Point(8, ActualHeight - 19));
         if (IsKeyboardFocused) context.DrawRectangle(null, FocusPen, new Rect(0.5, 0.5, ActualWidth - 1, ActualHeight - 1));
     }
 

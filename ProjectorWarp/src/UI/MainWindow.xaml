@@ -90,9 +90,7 @@
         </WrapPanel>
 
         <Border Grid.Row="1" BorderBrush="{StaticResource LineStrong}" BorderThickness="1">
-          <ui:WarpCanvas x:Name="Canvas" AutomationProperties.Name="Warp preview"
-                         ToolTipService.InitialShowDelay="1200"
-                         ToolTip="Drag the handles here or on the projected picture. Drag an empty spot to select several, Ctrl+click to add one, arrow keys to nudge." />
+          <ui:WarpCanvas x:Name="Canvas" AutomationProperties.Name="Warp preview" />
         </Border>
 
         <WrapPanel Grid.Row="2" Margin="0,8,0,0">
