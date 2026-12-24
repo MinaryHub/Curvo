@@ -4,17 +4,23 @@ using Curvo.Geometry;
 
 namespace Curvo.Rendering;
 
-/// <summary>워핑 메시 정점. 위치는 정규화 출력 좌표, 텍스처 좌표는 투영 좌표(u*w, v*w, w).</summary>
+/// <summary>
+/// 워핑 메시 정점. 위치는 출력 동차 좌표 (x·w, y·w, w) 이다. 원근 나눗셈과 텍스처 원근 보간,
+/// 소실선 너머(w ≤ 0) 잘라내기를 GPU 가 하므로 심한 키스톤에서도 화면이 찢어지지 않는다.
+/// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct WarpVertex
 {
-    public Vector2 Position;
-    public Vector3 TexCoord;
+    public Vector3 Position;
+    public Vector2 TexCoord;
 
     public const int SizeInBytes = 20;
+
+    /// <summary>원근 나눗셈까지 한 정규화 출력 좌표.</summary>
+    public readonly Vector2 Projected => new(Position.X / Position.Z, Position.Y / Position.Z);
 }
 
-/// <summary>오버레이/마스크 정점.</summary>
+/// <summary>오버레이 정점.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct OverlayVertex
 {
@@ -30,70 +36,100 @@ internal struct OverlayVertex
     }
 }
 
-/// <summary>베지어 곡면 + 코너 핀을 적용한 테셀레이션 메시를 만든다.</summary>
+/// <summary>표면 모양 · 제어점 격자 · 코너 핀 · 화면 배치를 모두 적용한 테셀레이션 메시를 만든다.</summary>
 internal static class MeshBuilder
 {
-    private const float MinimumHomogeneousW = 1e-6f;
-
     public static int VertexCount(int tessellation) => (tessellation + 1) * (tessellation + 1);
 
     public static int IndexCount(int tessellation) => tessellation * tessellation * 6;
 
     /// <summary>정점 위치와 텍스처 좌표를 계산해 destination 에 채운다.</summary>
-    public static void BuildVertices(WarpSettings settings, Span<WarpVertex> destination)
+    /// <param name="aspect">출력 가로/세로 비.</param>
+    public static void BuildVertices(WarpSettings settings, float aspect, Span<WarpVertex> destination)
     {
         int tessellation = settings.Tessellation;
         int side = tessellation + 1;
-        float step = 1.0f / tessellation;
+        ControlPointGrid grid = settings.Grid;
+        var mapping = new WarpMapping(settings, aspect);
 
-        Homography homography = settings.BuildHomography();
-        bool useCornerPin = settings.CornerPinEnabled;
-        bool useBezier = settings.BezierEnabled;
-        ReadOnlySpan<Vector2> control = settings.Grid.Points;
-        int gridSize = settings.Grid.GridSize;
-        int degree = gridSize - 1;
+        Span<float> samplesU = stackalloc float[side];
+        Span<float> samplesV = stackalloc float[side];
+        BuildSamples(samplesU, CollectCreases(settings, vertical: true));
+        BuildSamples(samplesV, CollectCreases(settings, vertical: false));
 
-        // u 는 열 인덱스, v 는 행 인덱스로만 결정되므로 번스타인 기저를 정점마다 다시 구하지 않고
+        // u 는 열, v 는 행에만 의존하므로 보간 가중치를 정점마다 다시 구하지 않고
         // 격자선마다 한 번씩만 구해 재사용한다(제어점을 드래그할 때 매번 도는 경로다).
-        Span<float> basisTable = stackalloc float[(AppConfig.MaxTessellation + 1) * AppConfig.MaxGridSize];
-        if (useBezier)
+        const int Stride = AppConfig.MaxGridSize;
+        Span<float> weightsU = stackalloc float[side * Stride];
+        Span<float> weightsV = stackalloc float[side * Stride];
+        for (int i = 0; i < side && settings.BezierEnabled; i++)
         {
-            for (int i = 0; i < side; i++)
-                Bezier.ComputeBasis(degree, i * step, basisTable.Slice(i * gridSize, gridSize));
+            SurfaceBasis.Compute(grid.Interpolation, grid.Columns, samplesU[i], weightsU.Slice(i * Stride, Stride));
+            SurfaceBasis.Compute(grid.Interpolation, grid.Rows, samplesV[i], weightsV.Slice(i * Stride, Stride));
         }
 
         for (int row = 0; row < side; row++)
         {
-            float v = row * step;
-            ReadOnlySpan<float> basisV = useBezier ? basisTable.Slice(row * gridSize, gridSize) : default;
             for (int column = 0; column < side; column++)
             {
-                float u = column * step;
-
-                Vector2 surfacePoint = useBezier
-                    ? Bezier.Combine(control, gridSize, basisTable.Slice(column * gridSize, gridSize), basisV)
-                    : new Vector2(u, v);
-
-                Vector2 position;
-                Vector3 texCoord;
-
-                if (useCornerPin)
+                var parameter = new Vector2(samplesU[column], samplesV[row]);
+                Vector2 surface = mapping.Surface(
+                    parameter, weightsU.Slice(column * Stride, Stride), weightsV.Slice(row * Stride, Stride));
+                destination[row * side + column] = new WarpVertex
                 {
-                    Vector3 projected = homography.TransformHomogeneous(surfacePoint);
-                    float w = MathF.Abs(projected.Z) < MinimumHomogeneousW ? MinimumHomogeneousW : projected.Z;
-                    position = new Vector2(projected.X / w, projected.Y / w);
-                    // 원근 보간 왜곡을 막기 위해 투영 좌표로 전달한다.
-                    texCoord = new Vector3(u * w, v * w, w);
-                }
-                else
-                {
-                    position = surfacePoint;
-                    texCoord = new Vector3(u, v, 1.0f);
-                }
-
-                destination[row * side + column] = new WarpVertex { Position = position, TexCoord = texCoord };
+                    Position = mapping.ToOutputHomogeneous(surface),
+                    TexCoord = parameter,
+                };
             }
         }
+    }
+
+    /// <summary>화면이 꺾이는 위치(직선 격자의 격자선, 모서리 접기)를 모은다.</summary>
+    private static List<float> CollectCreases(WarpSettings settings, bool vertical)
+    {
+        var creases = new List<float>();
+        ControlPointGrid grid = settings.Grid;
+        if (settings.BezierEnabled && grid.Interpolation == MeshInterpolation.Linear)
+        {
+            int count = vertical ? grid.Columns : grid.Rows;
+            for (int i = 1; i < count - 1; i++) creases.Add(i / (float)(count - 1));
+        }
+        foreach (SurfaceShape shape in settings.Shapes)
+        {
+            if (shape.Enabled && shape.TryGetCrease(out bool isVertical, out float position) && isVertical == vertical)
+                creases.Add(position);
+        }
+        creases.Sort();
+        return creases;
+    }
+
+    /// <summary>
+    /// 0~1 을 samples.Length - 1 칸으로 나누되, 꺾이는 위치마다 정점이 정확히 하나 놓이게 한다.
+    /// 균등하게만 나누면 꺾임선이 칸 중간에 걸려 모서리가 한 칸 폭(1920px 에서 최대 30px)으로 뭉개진다.
+    /// </summary>
+    internal static void BuildSamples(Span<float> samples, IReadOnlyList<float> sortedCreases)
+    {
+        int last = samples.Length - 1;
+        int previousIndex = 0;
+        float previousValue = 0.0f;
+        samples[0] = 0.0f;
+
+        foreach (float crease in sortedCreases)
+        {
+            if (crease - previousValue < 1e-4f || crease > 1.0f - 1e-4f) continue;
+            int index = Math.Max((int)MathF.Round(crease * last), previousIndex + 1);
+            if (index >= last) break;   // 남은 칸이 없다
+            FillEvenly(samples, previousIndex, previousValue, index, crease);
+            (previousIndex, previousValue) = (index, crease);
+        }
+        FillEvenly(samples, previousIndex, previousValue, last, 1.0f);
+    }
+
+    private static void FillEvenly(Span<float> samples, int fromIndex, float from, int toIndex, float to)
+    {
+        for (int i = fromIndex + 1; i < toIndex; i++)
+            samples[i] = from + (to - from) * (i - fromIndex) / (toIndex - fromIndex);
+        samples[toIndex] = to;
     }
 
     /// <summary>테셀레이션 격자의 삼각형 인덱스.</summary>

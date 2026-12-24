@@ -15,6 +15,7 @@ internal static class PresetStore
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
     public static string LastSessionPath => Path.Combine(AppConfig.UserDataDirectory, AppConfig.LastSessionFileName);

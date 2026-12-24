@@ -1,405 +1,480 @@
 <Window x:Class="Curvo.UI.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Curvo — Curved Surface Warping" Height="840" Width="500"
-        MinWidth="460" MinHeight="620"
+        xmlns:ui="clr-namespace:Curvo.UI"
+        Title="Curvo — Curved Surface Warping" Height="800" Width="1160"
+        MinWidth="980" MinHeight="620"
         Icon="/assets/Curvo.ico"
-        Background="{StaticResource Surface}"
+        Background="{StaticResource Surface}" Foreground="{StaticResource Text}"
         FontFamily="Segoe UI" FontSize="12.5"
         TextOptions.TextFormattingMode="Ideal"
-        Closing="OnWindowClosing" SizeChanged="OnWindowLayoutChanged" LocationChanged="OnWindowLayoutChanged">
+        Closing="OnWindowClosing" SizeChanged="OnWindowLayoutChanged" LocationChanged="OnWindowLayoutChanged"
+        StateChanged="OnWindowStateChanged">
   <Grid Margin="12">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <!-- 상태 -->
-    <Border Grid.Row="0" Background="{StaticResource AccentSoft}"
-            BorderBrush="{StaticResource Accent}" BorderThickness="1,1,1,1"
-            Padding="11,8" CornerRadius="{StaticResource RadiusCard}" Margin="0,0,0,10">
-      <StackPanel Orientation="Horizontal">
-        <Border Width="3" CornerRadius="2" Background="{StaticResource Accent}" Margin="0,0,9,0" />
-        <TextBlock x:Name="StatusText" TextWrapping="Wrap" Text="Ready"
-                   VerticalAlignment="Center" MaxWidth="430" />
+    <!-- 출력: 어느 탭에 있든 항상 보인다 -->
+    <Border Grid.Row="0" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+            CornerRadius="{StaticResource RadiusCard}" Padding="12,10" Margin="0,0,0,12">
+      <StackPanel>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Border x:Name="LiveBadge" CornerRadius="9" Padding="9,2" Margin="0,0,14,0"
+                  VerticalAlignment="Center" Background="{StaticResource Line}">
+            <TextBlock x:Name="LiveBadgeText" Text="OFF" FontSize="11" FontWeight="Bold"
+                       Foreground="{StaticResource TextMuted}" />
+          </Border>
+          <TextBlock Grid.Column="1" Text="Output monitor" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <ComboBox Grid.Column="2" x:Name="OutputMonitorCombo" DisplayMemberPath="Description"
+                    VerticalAlignment="Center" SelectionChanged="OnOutputMonitorChanged"
+                    AutomationProperties.Name="Output monitor"
+                    ToolTip="While the output is on, picking another monitor moves it there." />
+          <CheckBox Grid.Column="3" x:Name="TopmostCheck" Content="Always on top" Margin="14,0,14,0"
+                    VerticalAlignment="Center" Click="OnTopmostChanged"
+                    ToolTip="Keep the output above every other window on that monitor." />
+          <Button Grid.Column="4" x:Name="StartOutputButton" Content="Start output" Click="OnStartOutputClick"
+                  Style="{StaticResource PrimaryButton}" Margin="0,0,6,0" VerticalAlignment="Center" />
+          <Button Grid.Column="5" x:Name="StopOutputButton" Content="Stop output" Click="OnStopOutputClick"
+                  Margin="0" VerticalAlignment="Center" />
+        </Grid>
+        <Border x:Name="FeedbackWarningArea" Background="{StaticResource DangerSoft}"
+                BorderBrush="{StaticResource Danger}" BorderThickness="1"
+                CornerRadius="{StaticResource RadiusControl}" Padding="8,6" Margin="0,8,0,0" Visibility="Collapsed">
+          <TextBlock Foreground="{StaticResource Danger}" TextWrapping="Wrap" FontSize="11.5"
+                     Text="The captured window is on the output monitor, so the output covers it. Move the window or the output to another monitor." />
+        </Border>
       </StackPanel>
     </Border>
 
-    <!-- 선택한 소스 미리보기(DWM 썸네일) -->
-    <Border x:Name="PreviewArea" Grid.Row="1" Height="150" Margin="0,0,0,10" Visibility="Collapsed"
-            Background="#0E1520" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"
-            CornerRadius="{StaticResource RadiusCard}">
-      <TextBlock x:Name="PreviewPlaceholder" Text="Pick a window on the Window tab to see a live preview here."
-                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                 Foreground="#7C8B9E" FontSize="11.5" TextWrapping="Wrap" TextAlignment="Center"
-                 MaxWidth="300" />
-    </Border>
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="380" />
+        <ColumnDefinition Width="12" />
+        <ColumnDefinition Width="440" />
+      </Grid.ColumnDefinitions>
 
-    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-      <StackPanel>
+      <!-- 왼쪽: 미리보기 겸 편집 화면 -->
+      <Grid Grid.Column="0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-        <!-- 1. 소스 -->
-        <GroupBox Header="1. Source">
+        <WrapPanel Grid.Row="0" Margin="0,0,0,2">
+          <ToggleButton x:Name="EditModeToggle" Content="Edit mode (F1)" Click="OnEditModeClick"
+                        ToolTip="Show the handles and guides on the projected picture." />
+          <ToggleButton x:Name="CompareToggle" Content="Compare (F5)" Click="OnCompareClick"
+                        ToolTip="Show the picture without any warp, to compare before and after." />
+          <Button x:Name="UndoButton" Content="Undo" Click="OnUndoClick" ToolTip="Ctrl+Z" />
+          <Button x:Name="RedoButton" Content="Redo" Click="OnRedoClick" ToolTip="Ctrl+Y" />
+          <Button x:Name="ResetButton" Content="Reset warp" Click="OnResetClick"
+                  ToolTip="Ctrl+R. Clears the shapes, the grid, the corners and the position. Undo brings them back." />
+          <StackPanel Orientation="Horizontal" Margin="6,0,0,6">
+            <TextBlock Text="Test pattern (F2)" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <ComboBox x:Name="PatternCombo" Width="140" SelectionChanged="OnPatternChanged"
+                      AutomationProperties.Name="Test pattern" />
+          </StackPanel>
+        </WrapPanel>
+
+        <Border Grid.Row="1" BorderBrush="{StaticResource LineStrong}" BorderThickness="1">
+          <ui:WarpCanvas x:Name="Canvas" AutomationProperties.Name="Warp preview" />
+        </Border>
+
+        <WrapPanel Grid.Row="2" Margin="0,8,0,0">
+          <TextBlock Text="Show" VerticalAlignment="Center" Margin="0,0,10,4" Foreground="{StaticResource TextMuted}" />
+          <CheckBox x:Name="ControlGridCheck" Content="Control points" Margin="0,2,14,6" Click="OnOverlayToggleChanged" />
+          <CheckBox x:Name="ReferenceGridCheck" Content="Reference grid (F3)" Margin="0,2,14,6"
+                    Click="OnReferenceGridClick" ToolTip="Shown on the projected picture, in edit mode." />
+          <CheckBox x:Name="DiagonalCheck" Content="Diagonals (F4)" Margin="0,2,20,6"
+                    Click="OnDiagonalsClick" ToolTip="Shown on the projected picture, in edit mode." />
+          <!-- 대칭 묶음은 이름표와 떨어지지 않도록 통째로 줄이 바뀌게 한다 -->
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="Symmetry" VerticalAlignment="Center" Margin="0,0,10,4" Foreground="{StaticResource TextMuted}" />
+            <CheckBox x:Name="MirrorHorizontalCheck" Content="Left–right" Margin="0,2,14,6" Click="OnOverlayToggleChanged"
+                      ToolTip="Moving a point also moves its mirror image on the other side." />
+            <CheckBox x:Name="MirrorVerticalCheck" Content="Top–bottom" Margin="0,2,0,6" Click="OnOverlayToggleChanged"
+                      ToolTip="Moving a point also moves its mirror image above or below." />
+          </StackPanel>
+        </WrapPanel>
+
+        <!-- 재생 제어. 앱 안에서 재생할 파일을 열었을 때만 나온다. -->
+        <Border x:Name="PlaybackPanel" Grid.Row="3" Background="{StaticResource Card}" Visibility="Collapsed"
+                BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource RadiusCard}"
+                Padding="12,9" Margin="0,4,0,0">
           <StackPanel>
+            <DockPanel Margin="0,0,0,7">
+              <StackPanel x:Name="VideoOptions" DockPanel.Dock="Right" Orientation="Horizontal">
+                <CheckBox x:Name="LoopCheck" Content="Loop" IsChecked="True" Margin="14,0,14,0" VerticalAlignment="Center"
+                          Click="OnLoopChanged" />
+                <TextBlock Text="Volume" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <Slider x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="1" Value="0.8" SmallChange="0.05"
+                        IsMoveToPointEnabled="True" ValueChanged="OnVolumeChanged" AutomationProperties.Name="Volume" />
+              </StackPanel>
+              <TextBlock x:Name="PlaybackTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                         VerticalAlignment="Center" />
+            </DockPanel>
+            <DockPanel x:Name="VideoControls">
+              <Button x:Name="PlayPauseButton" Content="Pause" MinWidth="66" Click="OnPlayPauseClick" Margin="0,0,6,0"
+                      ToolTip="Space, while the output window is active" />
+              <Button x:Name="RestartMediaButton" Content="Restart" Click="OnRestartMediaClick" Margin="0,0,12,0" />
+              <TextBlock x:Name="PositionText" DockPanel.Dock="Right" VerticalAlignment="Center" Text="0:00 / 0:00"
+                         MinWidth="76" TextAlignment="Right" Margin="8,0,0,0" />
+              <Slider x:Name="PositionSlider" Minimum="0" Maximum="1" SmallChange="1" LargeChange="10"
+                      IsMoveToPointEnabled="True" ValueChanged="OnPositionChanged" AutomationProperties.Name="Position" />
+            </DockPanel>
+            <WrapPanel x:Name="SlideControls">
+              <Button x:Name="PreviousSlideButton" Content="◀ Previous" Click="OnPreviousSlideClick" Margin="0,0,6,0"
+                      ToolTip="Page Up, while the output window is active" />
+              <Button x:Name="NextSlideButton" Content="Next ▶" Click="OnNextSlideClick" Margin="0,0,6,0"
+                      ToolTip="Page Down, while the output window is active" />
+              <Button Content="First" Click="OnRestartMediaClick" Margin="0,0,10,0" />
+              <TextBlock x:Name="SlideIndexText" VerticalAlignment="Center" MinWidth="48" Margin="0,0,8,0" />
+              <ui:ParameterSlider x:Name="SlideIntervalSlider" Label="Auto advance" Minimum="0" Maximum="120" Step="1"
+                                  Suffix=" s" ZeroText="Manual" ValueChanged="OnSlideIntervalChanged" Width="290" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- 오른쪽: 설정 -->
+      <TabControl x:Name="MainTabs" Grid.Column="2">
+
+        <TabItem Header="Source">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="*" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <TabControl x:Name="SourceTabs" SelectionChanged="OnSourceTabChanged">
               <TabItem Header="Built-in playback">
-                <StackPanel Height="150" Margin="4">
-                  <TextBlock Text="Plays inside the app — no external player or PowerPoint window to keep alive."
-                             Style="{StaticResource Hint}" Margin="0,0,0,8" />
-                  <WrapPanel>
-                    <Button x:Name="OpenVideoButton" Content="Open video" Click="OnOpenVideoClick" />
-                    <Button x:Name="OpenSlidesButton" Content="Open slides (PPT · PDF · image)" Click="OnOpenSlidesClick" />
-                    <Button x:Name="CloseMediaButton" Content="Close" Click="OnCloseMediaClick" />
-                  </WrapPanel>
-                  <TextBlock x:Name="MediaFileText" Text="No file open." TextWrapping="Wrap" Margin="0,4,0,0" />
-                  <TextBlock x:Name="MediaHintText" Style="{StaticResource Hint}" Margin="0,4,0,0"
-                             Text="PPT files are converted to images once, on import, using PowerPoint. Without PowerPoint installed, export to PDF and open that instead." />
-                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                  <StackPanel>
+                    <TextBlock Text="Plays inside the app — no external player or PowerPoint window to keep alive."
+                               Style="{StaticResource Hint}" Margin="0,0,0,10" />
+                    <WrapPanel>
+                      <Button x:Name="OpenVideoButton" Content="Open video" Click="OnOpenVideoClick" />
+                      <Button x:Name="OpenSlidesButton" Content="Open slides (PPT · PDF · images)" Click="OnOpenSlidesClick" />
+                      <Button x:Name="CloseMediaButton" Content="Close" Click="OnCloseMediaClick" />
+                    </WrapPanel>
+                    <TextBlock x:Name="MediaFileText" Text="No file open." TextWrapping="Wrap" Margin="0,6,0,0" />
+                    <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0"
+                               Text="PPT files are converted to images once, on import, using PowerPoint. Without PowerPoint installed, export to PDF and open that instead." />
+                  </StackPanel>
+                </ScrollViewer>
               </TabItem>
-              <TabItem Header="Window">
-                <ListBox x:Name="WindowList" Height="150" SelectionChanged="OnWindowSelectionChanged">
-                  <ListBox.ItemTemplate>
-                    <DataTemplate>
-                      <StackPanel Orientation="Horizontal">
-                        <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,6,0" />
-                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="250" />
-                        <TextBlock Text="{Binding ProcessName}" Foreground="{StaticResource TextMuted}"
-                                   Margin="8,0,0,0" />
-                      </StackPanel>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
+              <TabItem x:Name="WindowSourceTab" Header="Window" ToolTipService.ShowOnDisabled="True">
+                <Grid>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="*" MinHeight="90" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="150" />
+                  </Grid.RowDefinitions>
+                  <ListBox x:Name="WindowList" SelectionChanged="OnWindowSelectionChanged"
+                           ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                           AutomationProperties.Name="Windows to capture">
+                    <ListBox.ItemTemplate>
+                      <DataTemplate>
+                        <DockPanel>
+                          <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,7,0" />
+                          <TextBlock DockPanel.Dock="Right" Text="{Binding ProcessName}" Margin="8,0,0,0"
+                                     Foreground="{StaticResource TextMuted}" />
+                          <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <WrapPanel Grid.Row="1" Margin="0,8,0,2">
+                    <Button x:Name="RefreshButton" Content="Refresh list" Click="OnRefreshClick" />
+                    <TextBlock x:Name="WindowHintText" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="4,0,0,6"
+                               Text="Pick the window to project." />
+                  </WrapPanel>
+                  <!-- 선택한 창의 DWM 썸네일. 스크롤되는 영역에 두면 창 밖까지 그려지므로 고정된 칸에 둔다. -->
+                  <Border x:Name="PreviewArea" Grid.Row="2" Background="#0E1520" BorderBrush="{StaticResource LineStrong}"
+                          BorderThickness="1" IsVisibleChanged="OnPreviewAreaVisibleChanged"
+                          SizeChanged="OnPreviewAreaSizeChanged">
+                    <TextBlock x:Name="PreviewPlaceholder" Text="A live preview of the selected window appears here."
+                               HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#9AA8BA" FontSize="11.5" />
+                  </Border>
+                </Grid>
               </TabItem>
             </TabControl>
+            <TextBlock Grid.Row="1" Style="{StaticResource Hint}" Margin="0,10,0,0"
+                       Text="Choose a source, then press Start output. Changing the source while the output is on switches it right away." />
+          </Grid>
+        </TabItem>
 
-            <WrapPanel Margin="0,8,0,0">
-              <Button x:Name="RefreshButton" Content="Refresh list" Click="OnRefreshClick" />
-            </WrapPanel>
-            <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0"
-                       Text="Choose a source, then press Start output below. Changing the source while the output is on switches it right away." />
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 2. 출력 -->
-        <GroupBox Header="2. Output (what goes on screen)">
-          <StackPanel>
-            <TextBlock Style="{StaticResource FieldLabel}" Text="Output monitor" />
-            <ComboBox x:Name="OutputMonitorCombo" DisplayMemberPath="Description" Padding="6,4" />
-            <WrapPanel Margin="0,9,0,0">
-              <Button x:Name="StartOutputButton" Content="Start output" Click="OnStartOutputClick"
-                      Style="{StaticResource PrimaryButton}" />
-              <Button x:Name="StopOutputButton" Content="Stop output" Click="OnStopOutputClick" />
-              <CheckBox x:Name="TopmostCheck" Content="Always on top" IsChecked="False" Margin="10,0,0,6"
-                        Checked="OnTopmostChanged" Unchecked="OnTopmostChanged" />
-            </WrapPanel>
-            <Border x:Name="FeedbackWarningArea" Background="{StaticResource DangerSoft}"
-                    BorderBrush="{StaticResource Danger}" BorderThickness="1"
-                    CornerRadius="{StaticResource RadiusControl}" Padding="8,6" Margin="0,2,0,0"
-                    Visibility="Collapsed">
-              <TextBlock x:Name="FeedbackWarning" Foreground="{StaticResource Danger}" TextWrapping="Wrap"
-                         FontSize="11.5"
-                         Text="The capture source and the output are on the same monitor, which can create a feedback loop." />
-            </Border>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 재생 제어 (내장 재생 전용) -->
-        <GroupBox x:Name="PlaybackGroup" Header="Playback (built-in playback only)" IsEnabled="False">
-          <StackPanel>
-            <WrapPanel>
-              <Button x:Name="PlayPauseButton" Content="Play / pause (Space)" Click="OnPlayPauseClick" />
-              <Button x:Name="RestartMediaButton" Content="Restart" Click="OnRestartMediaClick" />
-              <CheckBox x:Name="LoopCheck" Content="Loop" IsChecked="True" Margin="8,4,12,0"
-                        Checked="OnLoopChanged" Unchecked="OnLoopChanged" />
-            </WrapPanel>
-
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="86" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Position" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <Slider Grid.Column="1" x:Name="PositionSlider" Minimum="0" Maximum="1"
-                      ValueChanged="OnPositionChanged" />
-              <TextBlock Grid.Column="2" x:Name="PositionText" VerticalAlignment="Center"
-                         HorizontalAlignment="Right" Text="0:00 / 0:00" />
-            </Grid>
-
-            <Grid Margin="0,4,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="46" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Volume" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <Slider Grid.Column="1" x:Name="VolumeSlider" Minimum="0" Maximum="1" Value="0.8"
-                      ValueChanged="OnVolumeChanged" />
-              <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
-                         Text="{Binding ElementName=VolumeSlider, Path=Value, StringFormat=P0}" />
-            </Grid>
-
-            <WrapPanel Margin="0,8,0,0">
-              <Button x:Name="PreviousSlideButton" Content="◀ Previous (PgUp)" Click="OnPreviousSlideClick" />
-              <Button x:Name="NextSlideButton" Content="Next ▶ (PgDn)" Click="OnNextSlideClick" />
-              <TextBlock x:Name="SlideIndexText" VerticalAlignment="Center" Margin="8,4,0,0" Text="" />
-            </WrapPanel>
-
-            <Grid Margin="0,4,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="62" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Auto advance" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <Slider Grid.Column="1" x:Name="SlideIntervalSlider" Minimum="0" Maximum="120" TickFrequency="5"
-                      IsSnapToTickEnabled="True" Value="0" ValueChanged="OnSlideIntervalChanged" />
-              <TextBlock Grid.Column="2" x:Name="SlideIntervalText" VerticalAlignment="Center"
-                         HorizontalAlignment="Right" Text="Manual" />
-            </Grid>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 3. 기하 보정 -->
-        <GroupBox Header="3. Geometry">
-          <StackPanel>
-            <CheckBox x:Name="CornerPinCheck" Content="Corner pin / keystone"
-                      Checked="OnGeometryToggleChanged" Unchecked="OnGeometryToggleChanged" />
-            <CheckBox x:Name="BezierCheck" Content="Bézier surface warping" IsChecked="True" Margin="0,4,0,0"
-                      Checked="OnGeometryToggleChanged" Unchecked="OnGeometryToggleChanged" />
-
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Control grid" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <ComboBox Grid.Column="1" x:Name="GridSizeCombo" SelectionChanged="OnGridSizeChanged" />
-            </Grid>
-
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="46" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Tessellation" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <Slider Grid.Column="1" x:Name="TessellationSlider" Minimum="16" Maximum="128" TickFrequency="16"
-                      IsSnapToTickEnabled="True" Value="64" ValueChanged="OnTessellationChanged" />
-              <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
-                         Text="{Binding ElementName=TessellationSlider, Path=Value, StringFormat=F0}" />
-            </Grid>
-
-            <WrapPanel Margin="0,8,0,0">
-              <CheckBox x:Name="EditModeCheck" Content="Edit mode (F1)" Margin="0,4,12,4"
-                        Checked="OnOverlayToggleChanged" Unchecked="OnOverlayToggleChanged" />
-              <CheckBox x:Name="ControlGridCheck" Content="Control grid" IsChecked="True" Margin="0,4,12,4"
-                        Checked="OnOverlayToggleChanged" Unchecked="OnOverlayToggleChanged" />
-              <CheckBox x:Name="ReferenceGridCheck" Content="Reference grid (F3)" Margin="0,4,12,4"
-                        Checked="OnOverlayToggleChanged" Unchecked="OnOverlayToggleChanged" />
-              <CheckBox x:Name="DiagonalCheck" Content="Diagonals (F4)" Margin="0,4,12,4"
-                        Checked="OnOverlayToggleChanged" Unchecked="OnOverlayToggleChanged" />
-            </WrapPanel>
-
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Test pattern (F2)" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <ComboBox Grid.Column="1" x:Name="PatternCombo" SelectionChanged="OnPatternChanged" />
-            </Grid>
-
-            <WrapPanel Margin="0,8,0,0">
-              <Button x:Name="ResetButton" Content="Reset warp (Ctrl+R)" Click="OnResetClick" />
-              <Button x:Name="UndoButton" Content="Undo" Click="OnUndoClick" />
-              <Button x:Name="RedoButton" Content="Redo" Click="OnRedoClick" />
-            </WrapPanel>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 4. 색상 보정 -->
-        <GroupBox Header="4. Colour (optional)">
-          <StackPanel>
-            <CheckBox x:Name="ColorEnableCheck" Content="Colour correction"
-                      Checked="OnColorChanged" Unchecked="OnColorChanged" />
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="60" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="46" />
-              </Grid.ColumnDefinitions>
-              <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-              </Grid.RowDefinitions>
-
-              <TextBlock Grid.Row="0" Grid.Column="0" Text="Brightness" VerticalAlignment="Center" />
-              <Slider Grid.Row="0" Grid.Column="1" x:Name="BrightnessSlider" Minimum="0" Maximum="2" Value="1"
-                      ValueChanged="OnColorChanged" />
-              <TextBlock Grid.Row="0" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BrightnessSlider, Path=Value, StringFormat=F2}" />
-
-              <TextBlock Grid.Row="1" Grid.Column="0" Text="Contrast" VerticalAlignment="Center" />
-              <Slider Grid.Row="1" Grid.Column="1" x:Name="ContrastSlider" Minimum="0" Maximum="2" Value="1"
-                      ValueChanged="OnColorChanged" />
-              <TextBlock Grid.Row="1" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=ContrastSlider, Path=Value, StringFormat=F2}" />
-
-              <TextBlock Grid.Row="2" Grid.Column="0" Text="Gamma" VerticalAlignment="Center" />
-              <Slider Grid.Row="2" Grid.Column="1" x:Name="GammaSlider" Minimum="0.2" Maximum="3" Value="1"
-                      ValueChanged="OnColorChanged" />
-              <TextBlock Grid.Row="2" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=GammaSlider, Path=Value, StringFormat=F2}" />
-            </Grid>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 5. 엣지 블렌딩 -->
-        <GroupBox Header="5. Edge blending (multi-projector)">
-          <StackPanel>
-            <CheckBox x:Name="EdgeBlendCheck" Content="Edge blending"
-                      Checked="OnEdgeBlendChanged" Unchecked="OnEdgeBlendChanged" />
-            <Grid Margin="0,6,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="60" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="46" />
-              </Grid.ColumnDefinitions>
-              <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-              </Grid.RowDefinitions>
-
-              <TextBlock Grid.Row="0" Grid.Column="0" Text="Left" VerticalAlignment="Center" />
-              <Slider Grid.Row="0" Grid.Column="1" x:Name="BlendLeftSlider" Minimum="0" Maximum="0.5"
-                      ValueChanged="OnEdgeBlendChanged" />
-              <TextBlock Grid.Row="0" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BlendLeftSlider, Path=Value, StringFormat=F3}" />
-
-              <TextBlock Grid.Row="1" Grid.Column="0" Text="Right" VerticalAlignment="Center" />
-              <Slider Grid.Row="1" Grid.Column="1" x:Name="BlendRightSlider" Minimum="0" Maximum="0.5"
-                      ValueChanged="OnEdgeBlendChanged" />
-              <TextBlock Grid.Row="1" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BlendRightSlider, Path=Value, StringFormat=F3}" />
-
-              <TextBlock Grid.Row="2" Grid.Column="0" Text="Top" VerticalAlignment="Center" />
-              <Slider Grid.Row="2" Grid.Column="1" x:Name="BlendTopSlider" Minimum="0" Maximum="0.5"
-                      ValueChanged="OnEdgeBlendChanged" />
-              <TextBlock Grid.Row="2" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BlendTopSlider, Path=Value, StringFormat=F3}" />
-
-              <TextBlock Grid.Row="3" Grid.Column="0" Text="Bottom" VerticalAlignment="Center" />
-              <Slider Grid.Row="3" Grid.Column="1" x:Name="BlendBottomSlider" Minimum="0" Maximum="0.5"
-                      ValueChanged="OnEdgeBlendChanged" />
-              <TextBlock Grid.Row="3" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BlendBottomSlider, Path=Value, StringFormat=F3}" />
-
-              <TextBlock Grid.Row="4" Grid.Column="0" Text="Gamma" VerticalAlignment="Center" />
-              <Slider Grid.Row="4" Grid.Column="1" x:Name="BlendGammaSlider" Minimum="0.5" Maximum="4" Value="2.2"
-                      ValueChanged="OnEdgeBlendChanged" />
-              <TextBlock Grid.Row="4" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                         Text="{Binding ElementName=BlendGammaSlider, Path=Value, StringFormat=F2}" />
-            </Grid>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 6. 프리셋 -->
-        <GroupBox Header="6. Presets">
-          <WrapPanel>
-            <Button x:Name="SavePresetButton" Content="Save as (Ctrl+S)" Click="OnSavePresetClick" />
-            <Button x:Name="OpenPresetButton" Content="Open (Ctrl+O)" Click="OnOpenPresetClick" />
-          </WrapPanel>
-        </GroupBox>
-
-        <!-- 7. 설정 저장 / 자동 시작 -->
-        <GroupBox Header="7. Saving · auto-start">
-          <StackPanel>
-            <Button x:Name="SaveConfigurationButton" Content="Save current setup" Click="OnSaveConfigurationClick"
-                    HorizontalAlignment="Left" />
-            <TextBlock Text="Saves the correction values, the source, the output monitor and the auto-start options below."
-                       Style="{StaticResource Hint}" Margin="0,0,0,8" />
-
-            <CheckBox x:Name="LaunchAtLogonCheck" Content="Launch at Windows logon" Margin="0,4,0,0"
-                      Checked="OnLaunchAtLogonChanged" Unchecked="OnLaunchAtLogonChanged" />
-            <CheckBox x:Name="AutoStartProjectionCheck" Content="Start projecting when the app starts" Margin="0,4,0,0"
-                      Checked="OnAutoStartOptionChanged" Unchecked="OnAutoStartOptionChanged" />
-            <CheckBox x:Name="StartMinimizedCheck" Content="Start with the control panel minimised" Margin="0,4,0,0"
-                      Checked="OnAutoStartOptionChanged" Unchecked="OnAutoStartOptionChanged" />
-
-            <Grid Margin="0,8,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="46" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Retry for" VerticalAlignment="Center" Margin="0,0,8,0"
-                         ToolTip="How long auto-start keeps looking for the capture target while that window is not running yet" />
-              <Slider Grid.Column="1" x:Name="AutoStartRetrySlider" Minimum="0" Maximum="300" TickFrequency="10"
-                      IsSnapToTickEnabled="True" Value="60" ValueChanged="OnAutoStartOptionChanged" />
-              <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
-                         Text="{Binding ElementName=AutoStartRetrySlider, Path=Value, StringFormat={}{0:F0} s}" />
-            </Grid>
-
-            <TextBlock Text="Preset to load at start" Margin="0,8,0,2" />
-            <TextBlock x:Name="StartupPresetText" Text="Last state" Style="{StaticResource Hint}" />
-            <WrapPanel Margin="0,4,0,0">
-              <Button x:Name="ChooseStartupPresetButton" Content="Choose preset" Click="OnChooseStartupPresetClick" />
-              <Button x:Name="ClearStartupPresetButton" Content="Use last state" Click="OnClearStartupPresetClick" />
-              <Button x:Name="CancelAutoStartButton" Content="Cancel auto-start" Click="OnCancelAutoStartClick" />
-            </WrapPanel>
-          </StackPanel>
-        </GroupBox>
-
-        <!-- 8. 버전 · 업데이트 -->
-        <GroupBox Header="8. Version · updates">
-          <StackPanel>
-            <TextBlock x:Name="VersionText" Text="Version —" FontWeight="SemiBold" />
-
-            <TextBlock x:Name="UpdateSourceText" Text="Update source —" Style="{StaticResource Hint}" Margin="0,3,0,0"
-                       ToolTip="The release repository is fixed at build time (AppConfig.UpdateRepository)." />
-            <!-- MSIX 패키지에서는 스토어가 갱신하므로 이 묶음을 통째로 감춘다 -->
-            <StackPanel x:Name="UpdateControls">
-              <CheckBox x:Name="CheckUpdateOnStartupCheck" Content="Check for a new version at start-up" Margin="0,8,0,0"
-                        Checked="OnUpdateOptionChanged" Unchecked="OnUpdateOptionChanged" />
-
-              <WrapPanel Margin="0,6,0,0">
-                <Button x:Name="CheckUpdateButton" Content="Check for updates" Click="OnCheckUpdateClick" />
-                <Button x:Name="ApplyUpdateButton" Content="Install and restart" Click="OnApplyUpdateClick"
-                        Visibility="Collapsed" />
-              </WrapPanel>
+        <TabItem Header="Picture">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,10"
+                         Text="How the picture sits inside the warped area. Your alignment to the surface is not touched." />
+              <GroupBox Header="Fit and orientation">
+                <StackPanel>
+                  <WrapPanel>
+                    <ToggleButton x:Name="FitStretchToggle" Content="Stretch" Click="OnFitClick"
+                                  ToolTip="Fill the area and ignore the proportions." />
+                    <ToggleButton x:Name="FitFitToggle" Content="Fit" Click="OnFitClick"
+                                  ToolTip="Keep the proportions and leave black bars." />
+                    <ToggleButton x:Name="FitFillToggle" Content="Fill" Click="OnFitClick"
+                                  ToolTip="Keep the proportions and cut off what does not fit." />
+                  </WrapPanel>
+                  <WrapPanel>
+                    <Button Content="Turn left" Click="OnTurnLeftClick" />
+                    <Button Content="Turn right" Click="OnTurnRightClick" />
+                    <ToggleButton x:Name="FlipHorizontalToggle" Content="Flip left–right"
+                                  ToolTip="Also for rear projection: the audience sees the picture the right way round." />
+                    <ToggleButton x:Name="FlipVerticalToggle" Content="Flip up–down"
+                                  ToolTip="With Flip left–right, also for a projector hung upside down." />
+                  </WrapPanel>
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Zoom and pan">
+                <StackPanel>
+                  <ui:ParameterSlider x:Name="ZoomSlider" Label="Zoom" Minimum="0.25" Maximum="8" DefaultValue="1" DisplayScale="100" Suffix="%" />
+                  <ui:ParameterSlider x:Name="PanXSlider" Label="Pan left–right" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="PanYSlider" Label="Pan up–down" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Crop">
+                <StackPanel>
+                  <ui:ParameterSlider x:Name="CropLeftSlider" Label="Left" Minimum="0" Maximum="0.45" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="CropRightSlider" Label="Right" Minimum="0" Maximum="0.45" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="CropTopSlider" Label="Top" Minimum="0" Maximum="0.45" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="CropBottomSlider" Label="Bottom" Minimum="0" Maximum="0.45" DisplayScale="100" Decimals="1" Suffix="%" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Repeat and kaleidoscope">
+                <StackPanel>
+                  <ui:ParameterSlider x:Name="RepeatXSlider" Label="Across" Minimum="1" Maximum="8" DefaultValue="1" Suffix="×" />
+                  <ui:ParameterSlider x:Name="RepeatYSlider" Label="Down" Minimum="1" Maximum="8" DefaultValue="1" Suffix="×" />
+                  <CheckBox x:Name="MirrorRepeatsCheck" Content="Mirror every other copy (hides the seams)" />
+                  <ui:ParameterSlider x:Name="KaleidoscopeSlider" Label="Kaleidoscope" Minimum="0" Maximum="24" Step="2" ZeroText="Off" />
+                </StackPanel>
+              </GroupBox>
+              <Button Content="Reset picture" Click="OnResetPictureClick" HorizontalAlignment="Left" />
             </StackPanel>
-            <TextBlock x:Name="UpdateStatusText" Style="{StaticResource Hint}" Margin="0,4,0,0" Text="" />
-            <ProgressBar x:Name="UpdateProgress" Height="5" Margin="0,4,0,0" Maximum="1"
-                         Visibility="Collapsed" />
-          </StackPanel>
-        </GroupBox>
+          </ScrollViewer>
+        </TabItem>
 
-        <!-- 9. 후원 (UI 숨김) -->
-        <GroupBox Header="9. Sponsor" Visibility="Collapsed">
-          <StackPanel>
-            <TextBlock Style="{StaticResource Hint}"
-                       Text="If Curvo earned its place in your setup, consider sponsoring it. Support goes into the work that curved-surface projection actually needs." />
-            <WrapPanel Margin="0,8,0,0">
-              <Button x:Name="SponsorButton" Content="♥  Sponsor on GitHub"
-                      Style="{StaticResource SponsorButton}" Click="OnSponsorClick" />
-              <Button x:Name="CopySponsorLinkButton" Content="Copy link" Click="OnCopySponsorLinkClick" />
-            </WrapPanel>
-            <TextBlock x:Name="SponsorUrlText" Style="{StaticResource Hint}" Margin="0,2,0,0" />
-          </StackPanel>
-        </GroupBox>
+        <TabItem Header="Position">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,10"
+                         Text="Moves the whole screen, after every other correction." />
+              <GroupBox Header="Keystone">
+                <StackPanel>
+                  <ui:ParameterSlider x:Name="KeystoneYSlider" Label="Vertical" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" />
+                  <ui:ParameterSlider x:Name="KeystoneXSlider" Label="Horizontal" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Size and place">
+                <StackPanel>
+                  <CheckBox x:Name="LockScaleCheck" Content="Keep proportions" IsChecked="True" />
+                  <ui:ParameterSlider x:Name="ScaleXSlider" Label="Width" Minimum="0.1" Maximum="2" DefaultValue="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="ScaleYSlider" Label="Height" Minimum="0.1" Maximum="2" DefaultValue="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="OffsetXSlider" Label="Move left–right" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="OffsetYSlider" Label="Move up–down" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Rotate and slant">
+                <StackPanel>
+                  <ui:ParameterSlider x:Name="RotationSlider" Label="Rotate" Minimum="-180" Maximum="180" Decimals="1" Suffix="°" />
+                  <ui:ParameterSlider x:Name="SkewSlider" Label="Slant" Minimum="-1" Maximum="1" DisplayScale="100" Decimals="1" Suffix="%" />
+                </StackPanel>
+              </GroupBox>
+              <Button Content="Reset position" Click="OnResetPositionClick" HorizontalAlignment="Left" />
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
 
-      </StackPanel>
-    </ScrollViewer>
+        <TabItem Header="Warp">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+            <StackPanel>
+              <GroupBox Header="Surface shapes">
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,8"
+                             Text="Start with the shape closest to your surface, then fine-tune with the handles. Shapes can be combined; they apply from top to bottom." />
+                  <WrapPanel x:Name="AddShapePanel" />
+                  <TextBlock x:Name="ShapeLimitText" Style="{StaticResource Hint}" Visibility="Collapsed"
+                             Text="That is the most shapes one picture can hold. Remove one to add another." />
+                  <StackPanel x:Name="ShapeList" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Control points">
+                <StackPanel>
+                  <CheckBox x:Name="BezierCheck" Content="Warp with control points" />
+                  <Grid Margin="0,5,0,3">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="96" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Between points" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" x:Name="InterpolationCombo" Margin="6,0,0,0"
+                              SelectionChanged="OnInterpolationChanged" AutomationProperties.Name="Between points" />
+                  </Grid>
+                  <Grid Margin="0,3,0,5">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="96" />
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Points" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" x:Name="GridColumnsCombo" Margin="6,0,8,0"
+                              SelectionChanged="OnGridSizeChanged" AutomationProperties.Name="Points across" />
+                    <TextBlock Grid.Column="2" Text="×" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="3" x:Name="GridRowsCombo" Margin="8,0,0,0"
+                              SelectionChanged="OnGridSizeChanged" AutomationProperties.Name="Points down" />
+                  </Grid>
+                  <ui:ParameterSlider x:Name="TessellationSlider" Label="Mesh detail" Minimum="16" Maximum="128" DefaultValue="64" Step="16"
+                                      ToolTip="Finer meshes follow strong curves more exactly and cost a little more GPU time." />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Corner pin">
+                <StackPanel>
+                  <CheckBox x:Name="CornerPinCheck" Content="Drag the four corners" />
+                  <TextBlock Style="{StaticResource Hint}"
+                             Text="Yellow handles appear on the corners. Where a corner and a control point overlap, Ctrl+click picks the control point." />
+                </StackPanel>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
 
-    <TextBlock Grid.Row="3" Margin="2,10,2,0" Style="{StaticResource Hint}"
-               Text="Output window — F1 edit mode · F2 test pattern · F3 reference grid · F4 diagonals · Space play/pause · PgUp/PgDn slides · Ctrl+S/O presets · Ctrl+R reset · Ctrl+Z/Y undo/redo · Esc leave fullscreen · arrow keys nudge (Shift 10px)" />
+        <TabItem Header="Colour">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+            <StackPanel>
+              <GroupBox Header="Colour correction">
+                <StackPanel>
+                  <CheckBox x:Name="ColorEnableCheck" Content="Correct the colours" />
+                  <ui:ParameterSlider x:Name="BrightnessSlider" Label="Brightness" Minimum="0" Maximum="2" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="ContrastSlider" Label="Contrast" Minimum="0" Maximum="2" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="GammaSlider" Label="Gamma" Minimum="0.2" Maximum="3" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="SaturationSlider" Label="Saturation" Minimum="0" Maximum="2" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="HueSlider" Label="Hue" Minimum="-180" Maximum="180" Suffix="°" />
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,2" Text="Match the white of two projectors:" />
+                  <ui:ParameterSlider x:Name="RedSlider" Label="Red" Minimum="0" Maximum="1.5" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="GreenSlider" Label="Green" Minimum="0" Maximum="1.5" DefaultValue="1" Decimals="2" />
+                  <ui:ParameterSlider x:Name="BlueSlider" Label="Blue" Minimum="0" Maximum="1.5" DefaultValue="1" Decimals="2" />
+                  <Button Content="Reset colour" Click="OnResetColorClick" HorizontalAlignment="Left" Margin="0,8,0,0" />
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Edge blending (several projectors)">
+                <StackPanel>
+                  <CheckBox x:Name="EdgeBlendCheck" Content="Fade the overlapping edges" />
+                  <ui:ParameterSlider x:Name="BlendLeftSlider" Label="Left" Minimum="0" Maximum="0.5" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="BlendRightSlider" Label="Right" Minimum="0" Maximum="0.5" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="BlendTopSlider" Label="Top" Minimum="0" Maximum="0.5" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="BlendBottomSlider" Label="Bottom" Minimum="0" Maximum="0.5" DisplayScale="100" Decimals="1" Suffix="%" />
+                  <ui:ParameterSlider x:Name="BlendGammaSlider" Label="Gamma" Minimum="0.5" Maximum="4" DefaultValue="2.2" Decimals="2" />
+                </StackPanel>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <TabItem x:Name="SetupTab" Header="Setup">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+            <StackPanel>
+              <GroupBox Header="Presets">
+                <StackPanel>
+                  <WrapPanel>
+                    <Button x:Name="SavePresetButton" Content="Save as (Ctrl+S)" Click="OnSavePresetClick" />
+                    <Button x:Name="OpenPresetButton" Content="Open (Ctrl+O)" Click="OnOpenPresetClick" />
+                  </WrapPanel>
+                  <TextBlock Style="{StaticResource Hint}"
+                             Text="A preset holds every correction plus the source and the output monitor." />
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Header="Saving · auto-start">
+                <StackPanel>
+                  <Button x:Name="SaveConfigurationButton" Content="Save current setup" Click="OnSaveConfigurationClick"
+                          HorizontalAlignment="Left" />
+                  <TextBlock Text="Saves the correction values, the source, the output monitor and the auto-start options below."
+                             Style="{StaticResource Hint}" Margin="0,0,0,8" />
+                  <CheckBox x:Name="LaunchAtLogonCheck" Content="Launch at Windows logon" Click="OnLaunchAtLogonChanged" />
+                  <CheckBox x:Name="AutoStartProjectionCheck" Content="Start projecting when the app starts"
+                            Click="OnAutoStartOptionChanged" />
+                  <CheckBox x:Name="StartMinimizedCheck" Content="Start with the control panel minimised"
+                            Click="OnAutoStartOptionChanged" />
+                  <ui:ParameterSlider x:Name="AutoStartRetrySlider" Label="Retry for" Minimum="0" Maximum="300" DefaultValue="60" Step="10"
+                                      Suffix=" s" ValueChanged="OnAutoStartOptionChanged"
+                                      ToolTip="How long auto-start keeps looking for the capture target while that window is not running yet" />
+                  <TextBlock Text="Preset to load at start" Margin="0,8,0,2" />
+                  <TextBlock x:Name="StartupPresetText" Text="Last state" Style="{StaticResource Hint}" />
+                  <WrapPanel Margin="0,6,0,0">
+                    <Button x:Name="ChooseStartupPresetButton" Content="Choose preset" Click="OnChooseStartupPresetClick" />
+                    <Button x:Name="ClearStartupPresetButton" Content="Use last state" Click="OnClearStartupPresetClick" />
+                    <Button x:Name="CancelAutoStartButton" Content="Cancel auto-start" Click="OnCancelAutoStartClick" />
+                  </WrapPanel>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Header="Version · updates">
+                <StackPanel>
+                  <TextBlock x:Name="VersionText" Text="Version —" FontWeight="SemiBold" />
+                  <TextBlock x:Name="UpdateSourceText" Text="Update source —" Style="{StaticResource Hint}" Margin="0,3,0,0"
+                             ToolTip="The release repository is fixed at build time (AppConfig.UpdateRepository)." />
+                  <!-- MSIX 패키지에서는 스토어가 갱신하므로 이 묶음을 통째로 감춘다 -->
+                  <StackPanel x:Name="UpdateControls">
+                    <CheckBox x:Name="CheckUpdateOnStartupCheck" Content="Check for a new version at start-up" Margin="0,8,0,0"
+                              Click="OnUpdateOptionChanged" />
+                    <WrapPanel Margin="0,6,0,0">
+                      <Button x:Name="CheckUpdateButton" Content="Check for updates" Click="OnCheckUpdateClick" />
+                      <Button x:Name="ApplyUpdateButton" Content="Install and restart" Click="OnApplyUpdateClick"
+                              Visibility="Collapsed" />
+                    </WrapPanel>
+                  </StackPanel>
+                  <TextBlock x:Name="UpdateStatusText" Style="{StaticResource Hint}" Margin="0,4,0,0" Text="" />
+                  <ProgressBar x:Name="UpdateProgress" Height="5" Margin="0,4,0,0" Maximum="1" Visibility="Collapsed" />
+                </StackPanel>
+              </GroupBox>
+
+              <!-- 후원 (UI 숨김) -->
+              <GroupBox Header="Sponsor" Visibility="Collapsed">
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Hint}"
+                             Text="If Curvo earned its place in your setup, consider sponsoring it. Support goes into the work that curved-surface projection actually needs." />
+                  <WrapPanel Margin="0,8,0,0">
+                    <Button x:Name="SponsorButton" Content="♥  Sponsor on GitHub"
+                            Style="{StaticResource SponsorButton}" Click="OnSponsorClick" />
+                    <Button x:Name="CopySponsorLinkButton" Content="Copy link" Click="OnCopySponsorLinkClick" />
+                  </WrapPanel>
+                  <TextBlock x:Name="SponsorUrlText" Style="{StaticResource Hint}" Margin="0,2,0,0" />
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Header="Shortcuts">
+                <TextBlock Style="{StaticResource Hint}" LineHeight="18">
+                  <Run Text="Anywhere — F1 edit mode · F2 test pattern · F3 reference grid · F4 diagonals · F5 compare · Ctrl+Z / Y undo, redo · Ctrl+R reset warp · Ctrl+S / O presets" /><LineBreak />
+                  <Run Text="On the picture — click or drag a box to select · Ctrl+click add · Shift+drag one axis · arrow keys 1 px (Shift 10 px) · Ctrl+A all · Delete put back" /><LineBreak />
+                  <Run Text="Output window — Tab next handle · Space play / pause · Page Up / Down slides · Esc leave full screen" />
+                </TextBlock>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+      </TabControl>
+    </Grid>
+
+    <!-- 상태 -->
+    <Border Grid.Row="2" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+            Padding="11,7" CornerRadius="{StaticResource RadiusCard}" Margin="0,12,0,0">
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap" Text="Ready" AutomationProperties.LiveSetting="Polite" />
+    </Border>
   </Grid>
 </Window>

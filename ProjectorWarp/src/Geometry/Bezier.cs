@@ -3,8 +3,7 @@ using System.Numerics;
 namespace Curvo.Geometry;
 
 /// <summary>
-/// 텐서곱 베지어 곡면 계산.
-/// S(u,v) = sum_i sum_j B_i^n(u) * B_j^n(v) * P_ij
+/// 베지어 기저와 차수 상승. 곡면 자체의 합산은 <see cref="ControlPointGrid"/> 가 한다.
 /// </summary>
 internal static class Bezier
 {
@@ -30,66 +29,28 @@ internal static class Bezier
         }
     }
 
-    /// <summary>제어점 격자(gridSize x gridSize)로 정의된 곡면 위의 점 S(u,v).</summary>
-    public static Vector2 Evaluate(ReadOnlySpan<Vector2> control, int gridSize, float u, float v)
-    {
-        int degree = gridSize - 1;
-        Span<float> basisU = stackalloc float[AppConfig.MaxGridSize];
-        Span<float> basisV = stackalloc float[AppConfig.MaxGridSize];
-        ComputeBasis(degree, u, basisU);
-        ComputeBasis(degree, v, basisV);
-        return Combine(control, gridSize, basisU, basisV);
-    }
-
     /// <summary>
-    /// 이미 구해 둔 기저로 텐서곱 합만 계산한다.
-    /// 격자 전체를 훑을 때는 기저가 행/열마다 같으므로 이 형태로 재사용한다.
+    /// u 방향(각 행)으로 차수를 1 올린다. 곡면 형상을 그대로 유지한 채 열이 하나 늘어난다.
     /// </summary>
-    public static Vector2 Combine(
-        ReadOnlySpan<Vector2> control, int gridSize, ReadOnlySpan<float> basisU, ReadOnlySpan<float> basisV)
+    public static Vector2[] ElevateColumns(ReadOnlySpan<Vector2> control, int columns, int rows)
     {
-        int degree = gridSize - 1;
-        Vector2 result = Vector2.Zero;
-        for (int j = 0; j <= degree; j++)
-        {
-            float bv = basisV[j];
-            if (bv == 0.0f) continue;
-            int rowOffset = j * gridSize;
-            for (int i = 0; i <= degree; i++)
-            {
-                result += basisU[i] * bv * control[rowOffset + i];
-            }
-        }
+        var result = new Vector2[(columns + 1) * rows];
+        for (int row = 0; row < rows; row++)
+            ElevateLine(control.Slice(row * columns, columns), result.AsSpan(row * (columns + 1), columns + 1));
         return result;
     }
 
-    /// <summary>
-    /// 차수 상승(degree elevation). 곡면 형상을 그대로 유지한 채 제어점을 한 단계 늘린다.
-    /// </summary>
-    public static Vector2[] ElevateDegree(ReadOnlySpan<Vector2> control, int gridSize)
+    /// <summary>v 방향(각 열)으로 차수를 1 올린다. 형상을 유지한 채 행이 하나 늘어난다.</summary>
+    public static Vector2[] ElevateRows(ReadOnlySpan<Vector2> control, int columns, int rows)
     {
-        int newSize = gridSize + 1;
-        // 1) u 방향(각 행) 차수 상승
-        var rowElevated = new Vector2[newSize * gridSize];
-        Span<Vector2> line = stackalloc Vector2[AppConfig.MaxGridSize + 1];
-        for (int j = 0; j < gridSize; j++)
+        var result = new Vector2[columns * (rows + 1)];
+        Span<Vector2> line = stackalloc Vector2[AppConfig.MaxGridSize];
+        Span<Vector2> elevated = stackalloc Vector2[AppConfig.MaxGridSize + 1];
+        for (int column = 0; column < columns; column++)
         {
-            ElevateLine(control.Slice(j * gridSize, gridSize), line[..newSize]);
-            for (int i = 0; i < newSize; i++)
-                rowElevated[j * newSize + i] = line[i];
-        }
-
-        // 2) v 방향(각 열) 차수 상승
-        var result = new Vector2[newSize * newSize];
-        Span<Vector2> column = stackalloc Vector2[AppConfig.MaxGridSize + 1];
-        Span<Vector2> elevatedColumn = stackalloc Vector2[AppConfig.MaxGridSize + 1];
-        for (int i = 0; i < newSize; i++)
-        {
-            for (int j = 0; j < gridSize; j++)
-                column[j] = rowElevated[j * newSize + i];
-            ElevateLine(column[..gridSize], elevatedColumn[..newSize]);
-            for (int j = 0; j < newSize; j++)
-                result[j * newSize + i] = elevatedColumn[j];
+            for (int row = 0; row < rows; row++) line[row] = control[row * columns + column];
+            ElevateLine(line[..rows], elevated[..(rows + 1)]);
+            for (int row = 0; row <= rows; row++) result[row * columns + column] = elevated[row];
         }
         return result;
     }
@@ -104,6 +65,56 @@ internal static class Bezier
         {
             float alpha = (float)i / (n + 1);
             destination[i] = alpha * source[i - 1] + (1.0f - alpha) * source[i];
+        }
+    }
+
+    /// <summary>
+    /// 균일한 매개변수 위치에서 주어진 점들을 <b>지나가는</b> 베지어 제어점을 구한다(1차원 보간의 역문제).
+    /// 스플라인·직선 격자를 베지어로 바꿀 때 형상이 튀지 않게 하는 데 쓴다.
+    /// </summary>
+    public static void InterpolateLine(ReadOnlySpan<Vector2> samples, Span<Vector2> control)
+    {
+        int count = samples.Length;
+        int stride = count + 2;
+        // 차수 11 까지 풀어야 하므로 double 로 계산한다.
+        var matrix = new double[count * stride];
+        Span<float> basis = stackalloc float[AppConfig.MaxGridSize];
+        for (int row = 0; row < count; row++)
+        {
+            ComputeBasis(count - 1, row / (float)(count - 1), basis);
+            for (int column = 0; column < count; column++) matrix[row * stride + column] = basis[column];
+            matrix[row * stride + count] = samples[row].X;
+            matrix[row * stride + count + 1] = samples[row].Y;
+        }
+
+        for (int pivotColumn = 0; pivotColumn < count; pivotColumn++)
+        {
+            int pivotRow = pivotColumn;
+            for (int row = pivotColumn + 1; row < count; row++)
+            {
+                if (Math.Abs(matrix[row * stride + pivotColumn]) > Math.Abs(matrix[pivotRow * stride + pivotColumn]))
+                    pivotRow = row;
+            }
+            for (int k = 0; k < stride && pivotRow != pivotColumn; k++)
+            {
+                (matrix[pivotRow * stride + k], matrix[pivotColumn * stride + k]) =
+                    (matrix[pivotColumn * stride + k], matrix[pivotRow * stride + k]);
+            }
+            for (int row = 0; row < count; row++)
+            {
+                if (row == pivotColumn) continue;
+                double factor = matrix[row * stride + pivotColumn] / matrix[pivotColumn * stride + pivotColumn];
+                for (int k = pivotColumn; k < stride; k++)
+                    matrix[row * stride + k] -= factor * matrix[pivotColumn * stride + k];
+            }
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            double diagonal = matrix[i * stride + i];
+            control[i] = new Vector2(
+                (float)(matrix[i * stride + count] / diagonal),
+                (float)(matrix[i * stride + count + 1] / diagonal));
         }
     }
 }

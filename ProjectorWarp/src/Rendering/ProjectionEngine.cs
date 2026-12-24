@@ -73,6 +73,22 @@ internal sealed class ProjectionEngine : IDisposable
     private volatile bool _recreating;
     private bool _disposed;
 
+    /// <summary>
+    /// 디바이스를 다시 만든 뒤 보던 미디어를 되살리는 방법. 반복 · 음량 · 쪽 번호는 재생기를 닫으면
+    /// 사라지므로, 닫기 전에 한 번 불러 값을 담아 둔 동작을 받는다.
+    /// </summary>
+    private Func<Action>? _prepareMediaResume;
+
+    // ---- 미리보기(렌더 스레드 전용, 표시된 것만 여러 스레드) ----
+    private volatile bool _previewEnabled;
+    /// <summary>마지막 미리보기 이후 화면이 바뀌었는지.</summary>
+    private volatile bool _previewDirty;
+    /// <summary>UI 가 _previewPixels 를 아직 읽는 중인지. 그동안은 새로 쓰지 않는다.</summary>
+    private volatile bool _previewInUse;
+    private bool _previewPending;
+    private long _previewStartedMilliseconds;
+    private byte[] _previewPixels = Array.Empty<byte>();
+
     public ProjectionEngine(Dispatcher dispatcher) => _dispatcher = dispatcher;
 
     public WarpSettings Settings { get; } = new();
@@ -126,6 +142,28 @@ internal sealed class ProjectionEngine : IDisposable
     /// <summary>슬라이드가 바뀌었을 때(UI 표시 갱신용).</summary>
     public event Action? SlideChanged;
 
+    /// <summary>출력이 켜지거나 꺼지거나 다른 모니터로 옮겨졌을 때.</summary>
+    public event Action? OutputChanged;
+
+    /// <summary>
+    /// 새 미리보기 그림(BGRA 픽셀, 너비, 높이). UI 스레드에서 불린다.
+    /// 배열은 다음 미리보기가 다시 쓰므로 처리기 안에서 복사해야 한다.
+    /// </summary>
+    public event Action<byte[], int, int>? PreviewReady;
+
+    /// <summary>컨트롤 패널에 보여 줄 미리보기를 만들지. 패널이 안 보이면 꺼서 GPU 를 아낀다.</summary>
+    public bool PreviewEnabled
+    {
+        get => _previewEnabled;
+        set
+        {
+            if (_previewEnabled == value) return;
+            _previewEnabled = value;
+            _previewDirty = value;
+            _renderSignal.Set();
+        }
+    }
+
     /// <summary>출력 창을 지정 모니터에 만든다(이미 있으면 이동).</summary>
     public void StartOutput(MonitorInfo monitor)
     {
@@ -137,6 +175,7 @@ internal sealed class ProjectionEngine : IDisposable
             _window.MoveToMonitor(monitor);
             RequestRender();
             Report($"Moved the output to {monitor.DeviceName}.");
+            OutputChanged?.Invoke();
             return;
         }
 
@@ -149,15 +188,15 @@ internal sealed class ProjectionEngine : IDisposable
         }
         window.Closed += OnOutputWindowClosed;
         window.SizeChanged += RequestRender;
+        window.DisplayChanged += OnDisplayChanged;
+        window.IsEditing = () => Overlay.EditMode;
         OutputWindowCreated?.Invoke(window);
 
-        if (!window.IsExcludedFromCapture)
-            Report("Warning: could not exclude the output window from capture. Capturing a whole monitor may create a feedback loop.");
-        else
-            Report($"Opened the output window on {monitor.DeviceName}.");
+        Report($"Opened the output window on {monitor.DeviceName}.");
 
         StartRenderThread();
         RequestRender();
+        OutputChanged?.Invoke();
 
         if (_pendingSource is not null)
         {
@@ -176,14 +215,36 @@ internal sealed class ProjectionEngine : IDisposable
         StopRenderThread();
         ReleaseOutputResources();
         Report("Output stopped.");
+        OutputChanged?.Invoke();
     }
+
+    /// <summary>
+    /// 해상도가 바뀌거나 프로젝터가 껐다 켜지면 Windows 가 창을 옮기거나 줄여 놓는다.
+    /// 같은 이름의 모니터를 다시 찾아 화면에 꽉 차게 되돌린다.
+    /// </summary>
+    private void OnDisplayChanged() => _dispatcher.BeginInvoke(() =>
+    {
+        if (_window is null || _outputMonitor is null) return;
+        MonitorInfo? monitor = SourceEnumerator.FindMonitor(
+            SourceEnumerator.EnumerateMonitors(), _outputMonitor.DeviceName);
+        if (monitor is null)
+        {
+            Report($"{_outputMonitor.DeviceName} is disconnected. The output returns when it is back.");
+            return;
+        }
+
+        _outputMonitor = monitor;
+        _window.RefitToMonitor(monitor);
+        RequestRender();
+        OutputChanged?.Invoke();
+    });
 
     /// <summary>캡처 소스를 지정한다. 출력 창이 아직 없으면 열릴 때 시작한다.</summary>
     public void StartCapture(CaptureTarget target)
     {
         if (!CaptureEngine.IsSupported)
         {
-            Report("Windows.Graphics.Capture is not available on this PC. Windows 10 1903 or later is required.");
+            Report("Window capture is not available on this PC. Built-in playback still works.");
             return;
         }
 
@@ -282,12 +343,14 @@ internal sealed class ProjectionEngine : IDisposable
     {
         bool timerRaised = false;
         bool faulted = false;
+        _previewPending = false;
         try
         {
             while (_renderThreadRunning)
             {
                 bool videoActive = _video is not null;
                 UpdateTimerResolution(videoActive, ref timerRaised);
+                int wait;
 
                 try
                 {
@@ -297,8 +360,11 @@ internal sealed class ProjectionEngine : IDisposable
                         window!.Present(verticalSync: true);
                         CheckDeviceLost();
                         faulted = false;
+                        _previewDirty = true;
+                        ServicePreview();
                         continue;
                     }
+                    wait = ServicePreview();
                 }
                 catch (Exception ex)
                 {
@@ -315,7 +381,9 @@ internal sealed class ProjectionEngine : IDisposable
                 }
 
                 // 그릴 것이 없다. 동영상은 새 프레임을 놓치지 않을 만큼 짧게, 그 밖에는 알림이 올 때까지 쉰다.
-                _renderSignal.WaitOne(videoActive ? AppConfig.VideoFramePollIntervalMilliseconds : Timeout.Infinite);
+                if (videoActive && (wait < 0 || wait > AppConfig.VideoFramePollIntervalMilliseconds))
+                    wait = AppConfig.VideoFramePollIntervalMilliseconds;
+                _renderSignal.WaitOne(wait);
             }
         }
         finally
@@ -372,6 +440,67 @@ internal sealed class ProjectionEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// 미리보기를 한 단계 진행한다: 그리기를 맡기고, 나중에 다 그려졌으면 읽어 UI 로 보낸다.
+    /// 투사 화면을 늦추지 않도록 GPU 를 기다리지 않는다.
+    /// </summary>
+    /// <returns>다음에 확인할 때까지의 시간(ms). 할 일이 없으면 무한 대기.</returns>
+    private int ServicePreview()
+    {
+        GraphicsDevice? graphics = _graphics;
+        if (!_previewEnabled || graphics is null)
+        {
+            _previewPending = false;
+            return Timeout.Infinite;
+        }
+
+        if (_previewPending)
+        {
+            int width, height;
+            lock (graphics.RenderLock)
+            {
+                if (_renderer is null) return Timeout.Infinite;
+                if (!_renderer.TryReadPreview(ref _previewPixels, out width, out height))
+                    return AppConfig.PreviewPollMilliseconds;
+            }
+
+            _previewPending = false;
+            _previewInUse = true;
+            byte[] pixels = _previewPixels;
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                try
+                {
+                    if (_window is not null && _previewEnabled) PreviewReady?.Invoke(pixels, width, height);
+                }
+                finally
+                {
+                    _previewInUse = false;
+                    _renderSignal.Set();
+                }
+            });
+        }
+
+        // UI 가 다 읽으면 신호를 보내므로 그때 이어서 한다.
+        if (!_previewDirty || _previewInUse) return Timeout.Infinite;
+
+        long elapsed = Environment.TickCount64 - _previewStartedMilliseconds;
+        if (elapsed < AppConfig.PreviewIntervalMilliseconds)
+            return (int)(AppConfig.PreviewIntervalMilliseconds - elapsed);
+
+        lock (graphics.RenderLock)
+        {
+            if (_renderer is null || _window is null || _window.Width <= 0 || _window.Height <= 0)
+                return Timeout.Infinite;
+            _previewDirty = false;
+            _previewStartedMilliseconds = Environment.TickCount64;
+            _renderer.CurrentPattern = Overlay.Pattern;
+            _renderer.BeginPreview(_window.Width / (float)_window.Height, Settings, Overlay);
+            _previewPending = true;
+        }
+        return AppConfig.PreviewPollMilliseconds;
+    }
+
     // ---- 내부 미디어 (외부 프로그램 없이 재생) ---------------------------
 
     /// <summary>동영상 파일을 앱 내부에서 재생한다.</summary>
@@ -406,6 +535,11 @@ internal sealed class ProjectionEngine : IDisposable
             player = null;
             ActiveSourceKind = ProjectionSourceKind.Video;
             MediaPath = path;
+            _prepareMediaResume = () =>
+            {
+                (bool currentLoop, double currentVolume) = (opened.Loop, opened.Volume);
+                return () => StartVideo(path, currentLoop, currentVolume);
+            };
             // 첫 프레임이 오기 전에도 한 번은 그려 화면을 갱신한다.
             RequestRender();
         }
@@ -440,6 +574,16 @@ internal sealed class ProjectionEngine : IDisposable
             _slides.Load(slidePaths, label);
             ActiveSourceKind = ProjectionSourceKind.Slides;
             MediaPath = originalPath;
+            SlideDeck deck = _slides;
+            _prepareMediaResume = () =>
+            {
+                int index = deck.CurrentIndex;
+                return () =>
+                {
+                    StartSlides(slidePaths, label, originalPath);
+                    GoToSlide(index);
+                };
+            };
             PushSlideToRenderer();
             Report($"Showing slides: {label} ({slidePaths.Count} pages)");
         }
@@ -523,6 +667,7 @@ internal sealed class ProjectionEngine : IDisposable
 
         if (IsMediaActive) ActiveSourceKind = ProjectionSourceKind.None;
         MediaPath = null;
+        _prepareMediaResume = null;
         RequestRender();
     }
 
@@ -708,7 +853,7 @@ internal sealed class ProjectionEngine : IDisposable
             CaptureTarget? source = _capture?.CurrentTarget;
             MonitorInfo? monitor = _outputMonitor;
             ProjectionSourceKind previousKind = ActiveSourceKind;
-            string? previousMedia = MediaPath;
+            Action? resumeMedia = _prepareMediaResume?.Invoke();
 
             StopMedia();
             _capture?.Dispose();
@@ -724,12 +869,12 @@ internal sealed class ProjectionEngine : IDisposable
             EnsureDevice();
             if (monitor is not null) StartOutput(monitor);
             if (source is not null && previousKind == ProjectionSourceKind.Capture) StartCapture(source);
-            else if (previousMedia is not null)
-                Report($"Device recovered. Please open the media again: {Path.GetFileName(previousMedia)}");
+            else resumeMedia?.Invoke();
         }
         catch (Exception ex)
         {
             Report($"Could not recover the device: {ex.Message}");
+            OutputChanged?.Invoke();
         }
         finally
         {

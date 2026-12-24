@@ -22,13 +22,13 @@ internal sealed class GraphicsDevice : IDisposable
     };
 
     private bool _disposed;
+    private IDirect3DDevice? _winrtDevice;
 
-    private GraphicsDevice(ID3D11Device device, ID3D11DeviceContext context, IDXGIFactory2 factory, IDirect3DDevice winrtDevice)
+    private GraphicsDevice(ID3D11Device device, ID3D11DeviceContext context, IDXGIFactory2 factory)
     {
         Device = device;
         Context = context;
         Factory = factory;
-        WinRTDevice = winrtDevice;
     }
 
     public ID3D11Device Device { get; }
@@ -37,8 +37,11 @@ internal sealed class GraphicsDevice : IDisposable
 
     public IDXGIFactory2 Factory { get; }
 
-    /// <summary>WGC 프레임 풀에 넘길 WinRT 디바이스 래퍼.</summary>
-    public IDirect3DDevice WinRTDevice { get; }
+    /// <summary>
+    /// WGC 프레임 풀에 넘길 WinRT 디바이스 래퍼. 캡처할 때 처음 만든다.
+    /// 미리 만들면 창 캡처를 지원하지 않는 PC 에서 동영상 · 슬라이드 재생까지 못 쓰게 된다.
+    /// </summary>
+    public IDirect3DDevice WinRTDevice => _winrtDevice ??= WinRTInterop.CreateDirect3DDevice(Device);
 
     /// <summary>즉시 컨텍스트는 스레드 안전하지 않으므로 모든 사용을 이 락으로 감싼다.</summary>
     public object RenderLock { get; } = new();
@@ -92,8 +95,7 @@ internal sealed class GraphicsDevice : IDisposable
         }
 
         IDXGIFactory2 factory = CreateFactory(device!);
-        IDirect3DDevice winrtDevice = WinRTInterop.CreateDirect3DDevice(device!);
-        return new GraphicsDevice(device!, context!, factory, winrtDevice);
+        return new GraphicsDevice(device!, context!, factory);
     }
 
     private static IDXGIFactory2 CreateFactory(ID3D11Device device)
@@ -115,7 +117,7 @@ internal sealed class GraphicsDevice : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        (WinRTDevice as IDisposable)?.Dispose();
+        (_winrtDevice as IDisposable)?.Dispose();
         Factory.Dispose();
         Context.ClearState();
         Context.Flush();

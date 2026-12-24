@@ -1,51 +1,35 @@
 using System.Numerics;
-using Curvo.Geometry;
 using Curvo.Interop;
 using Curvo.Rendering;
 
 namespace Curvo.UI;
 
 /// <summary>
-/// 출력 창 위에서 이뤄지는 편집 조작(제어점 드래그, 단축키)을 처리한다.
-/// 상태 변경은 모두 ProjectionEngine.Settings 에 반영되고 즉시 다시 그린다.
+/// 투사 화면(출력 창)의 마우스와, 출력 창 · 컨트롤 패널이 함께 쓰는 단축키를 편집 동작에 연결한다.
 /// </summary>
 internal sealed class OverlayEditor
 {
-    private const int VirtualKeyS = 0x53;
+    private const int VirtualKeyA = 0x41;
     private const int VirtualKeyO = 0x4F;
     private const int VirtualKeyR = 0x52;
+    private const int VirtualKeyS = 0x53;
     private const int VirtualKeyY = 0x59;
     private const int VirtualKeyZ = 0x5A;
-    private const int VirtualKeySpace = 0x20;
-    private const int VirtualKeyPageUp = 0x21;
-    private const int VirtualKeyPageDown = 0x22;
-
-    /// <summary>제어점을 화면 밖으로 조금 끌어낼 수 있도록 허용하는 범위.</summary>
-    private const float MinCoordinate = -0.5f;
-    private const float MaxCoordinate = 1.5f;
-
-    private enum DragKind
-    {
-        None,
-        Corner,
-        ControlPoint,
-    }
 
     private readonly ProjectionEngine _engine;
     private OutputWindow? _window;
-    private DragKind _drag = DragKind.None;
-    private int _dragIndex = -1;
-    /// <summary>이번 드래그로 실행 취소 기록을 남겼는지. 클릭만 하고 움직이지 않으면 남기지 않는다.</summary>
-    private bool _dragHistoryPushed;
 
-    public OverlayEditor(ProjectionEngine engine) => _engine = engine;
+    public OverlayEditor(ProjectionEngine engine, WarpEditSession session)
+    {
+        _engine = engine;
+        Session = session;
+    }
+
+    public WarpEditSession Session { get; }
 
     public event Action? SavePresetRequested;
 
     public event Action? OpenPresetRequested;
-
-    /// <summary>편집 상태가 바뀌어 컨트롤 패널을 갱신해야 할 때.</summary>
-    public event Action? StateChanged;
 
     public void Attach(OutputWindow window)
     {
@@ -55,7 +39,7 @@ internal sealed class OverlayEditor
         window.MouseMove += OnMouseMove;
         window.MouseUp += OnMouseUp;
         window.KeyDown += OnKeyDown;
-        window.MouseCaptureLost += EndDrag;
+        window.MouseCaptureLost += Session.CancelDrag;
     }
 
     public void Detach()
@@ -65,253 +49,88 @@ internal sealed class OverlayEditor
         _window.MouseMove -= OnMouseMove;
         _window.MouseUp -= OnMouseUp;
         _window.KeyDown -= OnKeyDown;
-        _window.MouseCaptureLost -= EndDrag;
+        _window.MouseCaptureLost -= Session.CancelDrag;
         _window = null;
-        EndDrag();
+        Session.CancelDrag();
     }
 
-    private WarpSettings Settings => _engine.Settings;
+    /// <summary>방향키 한 번의 거리를 재는 출력 크기. 출력이 꺼져 있으면 흔한 해상도로 본다.</summary>
+    public Vector2 OutputPixels => _window is { Width: > 0, Height: > 0 } window
+        ? new Vector2(window.Width, window.Height)
+        : new Vector2(1920, 1080);
 
-    private OverlayState Overlay => _engine.Overlay;
-
-    // ---- 마우스 ----------------------------------------------------------
     private void OnMouseDown(Vector2 point, OutputMouseButton button)
     {
-        if (!Overlay.EditMode || _window is null) return;
-
-        if (button != OutputMouseButton.Left) return;
-
-        if (TryBeginCornerDrag(point)) return;
-        TryBeginControlPointDrag(point);
+        if (!_engine.Overlay.EditMode || _window is null || button != OutputMouseButton.Left) return;
+        Session.PointerDown(point, OutputPixels, toggle: Win32.IsControlDown());
     }
 
-    private bool TryBeginCornerDrag(Vector2 point)
-    {
-        if (!Settings.CornerPinEnabled) return false;
-
-        int index = FindNearest(Settings.CornerPoints, point);
-        if (index < 0) return false;
-
-        BeginDrag(DragKind.Corner, index);
-        Overlay.ClearSelection();
-        Overlay.SelectedCorner = index;
-        _engine.RequestRender();
-        StateChanged?.Invoke();
-        return true;
-    }
-
-    private bool TryBeginControlPointDrag(Vector2 point)
-    {
-        if (!Settings.BezierEnabled || !Overlay.ShowControlGrid) return false;
-
-        ControlPointGrid grid = Settings.Grid;
-        Vector2[] projected = new Vector2[grid.Count];
-        Homography homography = Settings.BuildHomography();
-        for (int i = 0; i < grid.Count; i++)
-            projected[i] = Settings.CornerPinEnabled ? homography.Transform(grid[i]) : grid[i];
-
-        int index = FindNearest(projected, point);
-        if (index < 0) return false;
-
-        BeginDrag(DragKind.ControlPoint, index);
-        Overlay.ClearSelection();
-        Overlay.SelectedControlPoint = index;
-        _engine.RequestRender();
-        StateChanged?.Invoke();
-        return true;
-    }
-
-    private void BeginDrag(DragKind kind, int index)
-    {
-        _drag = kind;
-        _dragIndex = index;
-        _dragHistoryPushed = false;
-    }
-
-    private void EndDrag()
-    {
-        _drag = DragKind.None;
-        _dragIndex = -1;
-        _dragHistoryPushed = false;
-    }
-
-    private void OnMouseMove(Vector2 point)
-    {
-        if (_drag == DragKind.None || _window is null) return;
-
-        // 실제로 움직이기 직전에 한 번만 기록한다.
-        bool firstMove = !_dragHistoryPushed;
-        if (firstMove)
-        {
-            _engine.History.Push(Settings);
-            _dragHistoryPushed = true;
-        }
-
-        switch (_drag)
-        {
-            case DragKind.Corner:
-                Settings.CornerPoints[_dragIndex] = Clamp(point);
-                break;
-
-            case DragKind.ControlPoint:
-                Settings.Grid[_dragIndex] = Clamp(ToWarpSpace(point));
-                break;
-        }
-
-        _engine.InvalidateGeometry();
-        if (firstMove) StateChanged?.Invoke(); // 실행 취소 버튼 활성화
-    }
+    private void OnMouseMove(Vector2 point) => Session.PointerMove(point, constrainAxis: Win32.IsShiftDown());
 
     private void OnMouseUp(Vector2 point, OutputMouseButton button)
     {
-        if (button != OutputMouseButton.Left) return;
-        EndDrag();
+        if (button == OutputMouseButton.Left) Session.PointerUp();
     }
 
-    // ---- 키보드 ----------------------------------------------------------
-    private void OnKeyDown(int virtualKey)
+    private void OnKeyDown(int virtualKey, bool isRepeat)
     {
-        bool control = Win32.IsControlDown();
-
-        if (control)
-        {
-            switch (virtualKey)
-            {
-                case VirtualKeyS: SavePresetRequested?.Invoke(); return;
-                case VirtualKeyO: OpenPresetRequested?.Invoke(); return;
-                case VirtualKeyR: ResetGeometry(); return;
-                case VirtualKeyZ: ApplyHistory(undo: true); return;
-                case VirtualKeyY: ApplyHistory(undo: false); return;
-            }
-        }
+        if (HandleCommandKey(virtualKey, isRepeat) || HandleEditKey(virtualKey)) return;
 
         switch (virtualKey)
         {
-            case Win32.VK_F1:
-                Overlay.EditMode = !Overlay.EditMode;
-                Notify();
-                return;
-
-            case Win32.VK_F2:
-                Overlay.Pattern = NextPattern(Overlay.Pattern);
-                Notify();
-                return;
-
-            case Win32.VK_F3:
-                Overlay.ShowReferenceGrid = !Overlay.ShowReferenceGrid;
-                Notify();
-                return;
-
-            case Win32.VK_F4:
-                Overlay.ShowDiagonals = !Overlay.ShowDiagonals;
-                Notify();
-                return;
-
-            case Win32.VK_ESCAPE:
-                _window?.ToggleFullscreen();
-                return;
-
-            case Win32.VK_LEFT: Nudge(-1, 0); return;
-            case Win32.VK_RIGHT: Nudge(1, 0); return;
-            case Win32.VK_UP: Nudge(0, -1); return;
-            case Win32.VK_DOWN: Nudge(0, 1); return;
-
-            // 내장 재생 제어
-            case VirtualKeySpace: _engine.ToggleMediaPlayback(); return;
-            case VirtualKeyPageUp: _engine.PreviousSlide(); return;
-            case VirtualKeyPageDown: _engine.NextSlide(); return;
+            case Win32.VK_ESCAPE when !isRepeat: _window?.ToggleFullscreen(); return;
+            case Win32.VK_SPACE when !isRepeat: _engine.ToggleMediaPlayback(); return;
+            case Win32.VK_PRIOR: _engine.PreviousSlide(); return;
+            case Win32.VK_NEXT: _engine.NextSlide(); return;
         }
     }
 
-    private void ResetGeometry()
+    /// <summary>어느 창에 포커스가 있든 쓸 수 있는 단축키(기능 키, Ctrl 조합). 처리했으면 true.</summary>
+    public bool HandleCommandKey(int virtualKey, bool isRepeat)
     {
-        _engine.History.Push(Settings);
-        Overlay.ClearSelection();
-        _engine.EditSettings(settings => settings.ResetGeometry());
-        StateChanged?.Invoke();
-    }
-
-    private void ApplyHistory(bool undo)
-    {
-        bool changed = false;
-        _engine.EditSettings(settings =>
+        if (Win32.IsControlDown())
         {
-            changed = undo ? _engine.History.Undo(settings) : _engine.History.Redo(settings);
-            // 다시 그리기 전에 선택을 지워야 이전 격자의 선택 표시가 남지 않는다.
-            if (changed) Overlay.ClearSelection();
-        });
-        if (changed) StateChanged?.Invoke();
-    }
-
-    private void Nudge(int directionX, int directionY)
-    {
-        if (_window is null) return;
-
-        float step = Win32.IsShiftDown() ? AppConfig.NudgePixelsFast : AppConfig.NudgePixels;
-        var delta = new Vector2(directionX * step / Math.Max(1, _window.Width),
-                                directionY * step / Math.Max(1, _window.Height));
-
-        if (Overlay.SelectedCorner >= 0)
-        {
-            _engine.History.Push(Settings);
-            Settings.CornerPoints[Overlay.SelectedCorner] = Clamp(Settings.CornerPoints[Overlay.SelectedCorner] + delta);
-        }
-        else if (Overlay.SelectedControlPoint >= 0 && Overlay.SelectedControlPoint < Settings.Grid.Count)
-        {
-            _engine.History.Push(Settings);
-            Settings.Grid[Overlay.SelectedControlPoint] = Clamp(Settings.Grid[Overlay.SelectedControlPoint] + delta);
-        }
-        else
-        {
-            return;
-        }
-
-        _engine.InvalidateGeometry();
-        StateChanged?.Invoke();
-    }
-
-    private void Notify()
-    {
-        _engine.InvalidateGeometry();
-        StateChanged?.Invoke();
-    }
-
-    public static TestPattern NextPattern(TestPattern current)
-    {
-        var values = Enum.GetValues<TestPattern>();
-        int index = Array.IndexOf(values, current);
-        return values[(index + 1) % values.Length];
-    }
-
-    /// <summary>출력 좌표를 워핑(제어점) 좌표로 되돌린다.</summary>
-    private Vector2 ToWarpSpace(Vector2 outputPoint)
-        => Settings.CornerPinEnabled ? Settings.BuildHomography().Invert().Transform(outputPoint) : outputPoint;
-
-    private static Vector2 Clamp(Vector2 point) => new(
-        Math.Clamp(point.X, MinCoordinate, MaxCoordinate),
-        Math.Clamp(point.Y, MinCoordinate, MaxCoordinate));
-
-    /// <summary>픽셀 반경 안에서 가장 가까운 점의 인덱스. 없으면 -1.</summary>
-    private int FindNearest(IReadOnlyList<Vector2> points, Vector2 target)
-    {
-        if (_window is null) return -1;
-
-        float width = Math.Max(1, _window.Width);
-        float height = Math.Max(1, _window.Height);
-        float bestDistance = AppConfig.HandlePickRadiusPixels;
-        int best = -1;
-
-        for (int i = 0; i < points.Count; i++)
-        {
-            float dx = (points[i].X - target.X) * width;
-            float dy = (points[i].Y - target.Y) * height;
-            float distance = MathF.Sqrt(dx * dx + dy * dy);
-            if (distance <= bestDistance)
+            switch (virtualKey)
             {
-                bestDistance = distance;
-                best = i;
+                case VirtualKeyZ: Session.Undo(); return true;
+                case VirtualKeyY: Session.Redo(); return true;
+                case VirtualKeyR: if (!isRepeat) Session.ResetGeometry(); return true;
+                case VirtualKeyS: if (!isRepeat) SavePresetRequested?.Invoke(); return true;
+                case VirtualKeyO: if (!isRepeat) OpenPresetRequested?.Invoke(); return true;
             }
+            return false;
         }
-        return best;
+
+        // 토글은 키를 누르고 있는 동안 깜빡이지 않도록 처음 한 번만 받는다.
+        Action? toggle = virtualKey switch
+        {
+            Win32.VK_F1 => Session.ToggleEditMode,
+            Win32.VK_F2 => Session.NextPattern,
+            Win32.VK_F3 => Session.ToggleReferenceGrid,
+            Win32.VK_F4 => Session.ToggleDiagonals,
+            Win32.VK_F5 => Session.ToggleCompare,
+            _ => null,
+        };
+        if (toggle is null) return false;
+        if (!isRepeat) toggle();
+        return true;
+    }
+
+    /// <summary>핸들을 고르고 옮기는 키. 투사 화면이나 미리보기에 포커스가 있을 때만 쓴다.</summary>
+    public bool HandleEditKey(int virtualKey)
+    {
+        bool shift = Win32.IsShiftDown();
+        float step = shift ? AppConfig.NudgePixelsFast : AppConfig.NudgePixels;
+        switch (virtualKey)
+        {
+            case Win32.VK_LEFT: return Session.Nudge(new Vector2(-step, 0), OutputPixels);
+            case Win32.VK_RIGHT: return Session.Nudge(new Vector2(step, 0), OutputPixels);
+            case Win32.VK_UP: return Session.Nudge(new Vector2(0, -step), OutputPixels);
+            case Win32.VK_DOWN: return Session.Nudge(new Vector2(0, step), OutputPixels);
+            case Win32.VK_TAB: Session.SelectNext(shift ? -1 : 1); return true;
+            case Win32.VK_DELETE: return Session.ResetSelection();
+            case VirtualKeyA when Win32.IsControlDown(): Session.SelectAll(); return true;
+        }
+        return false;
     }
 }

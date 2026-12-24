@@ -15,7 +15,10 @@ using Curvo.Update;
 
 namespace Curvo.UI;
 
-/// <summary>컨트롤 패널. 소스/출력 선택과 모든 보정 파라미터를 조작한다.</summary>
+/// <summary>
+/// 컨트롤 패널. 이 파일은 소스 · 출력 · 프리셋 · 재생 · 자동 시작을 다루고,
+/// 화면을 변형하는 조작은 MainWindow.Warp.cs 에 있다.
+/// </summary>
 public partial class MainWindow : Window
 {
     private const string PresetFileFilter = "Curvo preset (*.json)|*.json|All files (*.*)|*.*";
@@ -43,6 +46,9 @@ public partial class MainWindow : Window
     private DispatcherTimer? _autoStartTimer;
     private DateTime _autoStartDeadlineUtc;
 
+    /// <summary>파일을 여는 중인 미디어. 슬라이드 변환은 오래 걸리므로 같은 것을 겹쳐 열지 않게 한다.</summary>
+    private PresetMedia? _startingMedia;
+
     /// <summary>현재 선택된 내부 재생 대상(동영상/슬라이드).</summary>
     private PresetMedia _media = new();
     private List<string> _slidePaths = new();
@@ -60,7 +66,9 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _engine = new ProjectionEngine(Dispatcher);
-        _editor = new OverlayEditor(_engine);
+        var session = new WarpEditSession(
+            _engine.Settings, _engine.Overlay, _engine.History, _engine.EditSettings, _engine.RequestRender);
+        _editor = new OverlayEditor(_engine, session);
 
         _engine.StatusChanged += OnStatusChanged;
         _engine.SourceLost += UpdateFeedbackWarning;
@@ -70,8 +78,8 @@ public partial class MainWindow : Window
             window.SetTopmost(TopmostCheck.IsChecked == true);
         };
         _engine.OutputWindowClosing += _ => _editor.Detach();
+        _engine.OutputChanged += OnOutputChanged;
 
-        _editor.StateChanged += SyncUiFromState;
         _editor.SavePresetRequested += () => Dispatcher.BeginInvoke(SavePreset);
         _editor.OpenPresetRequested += () => Dispatcher.BeginInvoke(OpenPreset);
 
@@ -83,7 +91,7 @@ public partial class MainWindow : Window
         UpdateSourceText.Text = $"Update source: {UpdateService.Repository}";
         SponsorUrlText.Text = AppConfig.SponsorUrl;
 
-        PopulateStaticCombos();
+        InitializeWarpControls();
         StartPlaybackTimer();
         Loaded += OnLoaded;
         _suppressSync = false;
@@ -94,39 +102,13 @@ public partial class MainWindow : Window
     private OverlayState Overlay => _engine.Overlay;
 
     // ---- 초기화 -----------------------------------------------------------
-    private void PopulateStaticCombos()
-    {
-        PatternCombo.ItemsSource = new[]
-        {
-            PatternListItem.Create(TestPattern.None, "None"),
-            PatternListItem.Create(TestPattern.Grid, "Grid"),
-            PatternListItem.Create(TestPattern.Checker, "Checkerboard"),
-            PatternListItem.Create(TestPattern.Rings, "Concentric rings"),
-            PatternListItem.Create(TestPattern.ColorBars, "Colour bars"),
-            PatternListItem.Create(TestPattern.WhiteField, "White field"),
-            PatternListItem.Create(TestPattern.BlackField, "Black field"),
-        };
-        PatternCombo.DisplayMemberPath = nameof(PatternListItem.Label);
-        PatternCombo.SelectedIndex = 0;
-
-        var gridSizes = new List<GridSizeListItem>();
-        for (int size = AppConfig.MinGridSize; size <= AppConfig.MaxGridSize; size++)
-            gridSizes.Add(GridSizeListItem.Create(size));
-        GridSizeCombo.ItemsSource = gridSizes;
-        GridSizeCombo.DisplayMemberPath = nameof(GridSizeListItem.Label);
-        GridSizeCombo.SelectedIndex = AppConfig.DefaultGridSize - AppConfig.MinGridSize;
-    }
-
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (!CaptureEngine.IsSupported)
         {
-            MessageBox.Show(this,
-                "Windows.Graphics.Capture is not available on this PC.\n" +
-                "Windows 10 version 1903 (build 18362) or later is required.",
-                AppConfig.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
-            Close();
-            return;
+            // 창 캡처만 못 쓸 뿐이다. 앱 안에서 재생하는 동영상 · 슬라이드는 그대로 쓸 수 있다.
+            WindowSourceTab.IsEnabled = false;
+            WindowSourceTab.ToolTip = "Window capture needs Windows 10 version 1903 (build 18362) or later.";
         }
 
         _appSettings = AppSettingsStore.Load();
@@ -139,7 +121,7 @@ public partial class MainWindow : Window
         SyncUiFromState();
         SyncAppSettingsUi();
 
-        UpdatePreviewVisibility();
+        OnOutputChanged();
         if (_appSettings.StartMinimized) WindowState = WindowState.Minimized;
         if (_appSettings.AutoStartProjection) BeginAutoStart();
         if (PackageContext.IsPackaged)
@@ -168,16 +150,43 @@ public partial class MainWindow : Window
         // 다시 만들면 WPF 아이템을 전부 새로 짓고 선택도 풀리므로, 바뀐 경우에만 갱신한다.
         if (!SameWindows(windows, _windows))
         {
+            // 새로 고칠 때마다 선택이 풀리면 캡처할 창을 매번 다시 골라야 한다.
+            IntPtr previousWindow = SelectedWindow()?.Handle ?? IntPtr.Zero;
             _windows = windows;
-            WindowList.ItemsSource = _windows.Select(WindowListItem.From).ToList();
+            _selectingSourceProgrammatically = true;
+            try
+            {
+                WindowList.ItemsSource = _windows.Select(WindowListItem.From).ToList();
+                WindowList.SelectedIndex = _windows.FindIndex(w => w.Handle == previousWindow);
+            }
+            finally
+            {
+                _selectingSourceProgrammatically = false;
+            }
         }
 
         if (SameMonitors(monitors, _monitors)) return;
 
+        string? previousOutput = SelectedOutputMonitor()?.DeviceName;
         _monitors = monitors;
-        MonitorInfo? previousOutput = SelectedOutputMonitor();
         OutputMonitorCombo.ItemsSource = _monitors.Select(MonitorListItem.From).ToList();
-        OutputMonitorCombo.SelectedIndex = IndexOfMonitor(previousOutput?.DeviceName);
+        SelectOutputMonitor(previousOutput);
+    }
+
+    /// <summary>출력을 옮기지 않고 목록의 선택만 바꾼다.</summary>
+    private void SelectOutputMonitor(string? deviceName)
+    {
+        bool previous = _suppressSync;
+        _suppressSync = true;
+        try
+        {
+            OutputMonitorCombo.SelectedIndex = IndexOfMonitor(deviceName);
+        }
+        finally
+        {
+            _suppressSync = previous;
+        }
+        UpdateOutputAspect();
     }
 
     private static bool SameWindows(List<WindowInfo> left, List<WindowInfo> right)
@@ -199,6 +208,8 @@ public partial class MainWindow : Window
         {
             if (left[i].Handle != right[i].Handle ||
                 !string.Equals(left[i].DeviceName, right[i].DeviceName, StringComparison.OrdinalIgnoreCase) ||
+                left[i].Bounds.Left != right[i].Bounds.Left ||
+                left[i].Bounds.Top != right[i].Bounds.Top ||
                 left[i].Bounds.Width != right[i].Bounds.Width ||
                 left[i].Bounds.Height != right[i].Bounds.Height)
                 return false;
@@ -206,11 +217,15 @@ public partial class MainWindow : Window
         return true;
     }
 
+    /// <summary>
+    /// 이름으로 모니터를 찾는다. 없으면 보조 모니터(보통 프로젝터)를 고른다.
+    /// 주 모니터를 기본으로 두면 처음 [출력 시작] 을 눌렀을 때 작업 화면이 통째로 가려진다.
+    /// </summary>
     private int IndexOfMonitor(string? deviceName)
     {
-        if (string.IsNullOrEmpty(deviceName)) return _monitors.Count > 0 ? 0 : -1;
         int index = _monitors.FindIndex(m => m.DeviceName.Equals(deviceName, StringComparison.OrdinalIgnoreCase));
-        return index >= 0 ? index : (_monitors.Count > 0 ? 0 : -1);
+        if (index < 0) index = _monitors.FindIndex(m => !m.IsPrimary);
+        return index >= 0 ? index : _monitors.Count - 1;
     }
 
     private MonitorInfo? SelectedOutputMonitor()
@@ -248,7 +263,7 @@ public partial class MainWindow : Window
         // 그대로 두면 창 하나를 고를 때마다 캡처를 두 번 다시 시작한다.
         if (!ReferenceEquals(e.OriginalSource, SourceTabs)) return;
         if (!IsLoaded) return;
-        UpdatePreviewVisibility();
+        if (IsWindowSourceTab) RefreshSourceLists();
         UpdateThumbnail();
         UpdateFeedbackWarning();
         if (_selectingSourceProgrammatically) return;
@@ -293,18 +308,54 @@ public partial class MainWindow : Window
         }
 
         CancelAutoStart(null);
-        if (!_engine.IsOutputActive) _engine.StartOutput(monitor);
+        StartOutput(monitor);
         await StartSelectedSourceAsync();
+        UpdateFeedbackWarning();
+    }
+
+    private void StartOutput(MonitorInfo monitor)
+    {
+        try
+        {
+            _engine.StartOutput(monitor);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not start the output: {ex.Message}";
+        }
+    }
+
+    /// <summary>투사 중에 다른 모니터를 고르면 출력을 바로 옮긴다.</summary>
+    private void OnOutputMonitorChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSync) return;
+        UpdateOutputAspect();
+        if (_engine.IsOutputActive && SelectedOutputMonitor() is { } monitor) StartOutput(monitor);
+        UpdateFeedbackWarning();
+    }
+
+    /// <summary>출력이 켜지거나 꺼지거나 옮겨졌을 때(출력 창이 밖에서 닫힌 경우도 포함).</summary>
+    private void OnOutputChanged()
+    {
+        bool active = _engine.IsOutputActive;
+        StartOutputButton.IsEnabled = !active;
+        StopOutputButton.IsEnabled = active;
+        LiveBadge.Background = (Brush)FindResource(active ? "Accent" : "Line");
+        LiveBadgeText.Foreground = (Brush)FindResource(active ? "OnAccent" : "TextMuted");
+        LiveBadgeText.Text = active ? "LIVE" : "OFF";
+        if (active) SelectOutputMonitor(_engine.OutputMonitor?.DeviceName);
+        else StopSlideAdvanceTimer();
+
+        UpdateOutputAspect();
+        UpdatePreviewState();
+        UpdatePlaybackUi();
         UpdateFeedbackWarning();
     }
 
     private void OnStopOutputClick(object sender, RoutedEventArgs e)
     {
         CancelAutoStart(null);
-        StopSlideAdvanceTimer();
         _engine.StopOutput();
-        UpdatePlaybackUi();
-        UpdateFeedbackWarning();
     }
 
     /// <summary>현재 탭의 소스를 출력에 연결한다. 출력 창이 없으면 아무것도 하지 않는다.</summary>
@@ -334,113 +385,9 @@ public partial class MainWindow : Window
 
     private void OnTopmostChanged(object sender, RoutedEventArgs e)
     {
-        // XAML 의 IsChecked 초기값이 생성자 도중 이 핸들러를 호출하므로 반드시 가드가 필요하다.
-        if (_suppressSync) return;
         _appSettings.OutputTopmost = TopmostCheck.IsChecked == true;
         _engine.Window?.SetTopmost(_appSettings.OutputTopmost);
         SaveAppSettings(quiet: true);
-    }
-
-    private void OnGeometryToggleChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSync) return;
-        Settings.CornerPinEnabled = CornerPinCheck.IsChecked == true;
-        Settings.BezierEnabled = BezierCheck.IsChecked == true;
-        _engine.InvalidateGeometry();
-    }
-
-    private void OnOverlayToggleChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSync) return;
-        Overlay.EditMode = EditModeCheck.IsChecked == true;
-        Overlay.ShowControlGrid = ControlGridCheck.IsChecked == true;
-        Overlay.ShowReferenceGrid = ReferenceGridCheck.IsChecked == true;
-        Overlay.ShowDiagonals = DiagonalCheck.IsChecked == true;
-        _engine.RequestRender();
-    }
-
-    private void OnPatternChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressSync) return;
-        if (PatternCombo.SelectedItem is not PatternListItem item) return;
-        Overlay.Pattern = item.Pattern;
-        _engine.RequestRender();
-    }
-
-    private void OnGridSizeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressSync) return;
-        if (GridSizeCombo.SelectedItem is not GridSizeListItem item) return;
-        if (item.Size == Settings.Grid.GridSize) return;
-
-        _engine.History.Push(Settings);
-        Overlay.ClearSelection();
-        _engine.EditSettings(settings => settings.Grid.Resize(item.Size));
-    }
-
-    private void OnTessellationChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_suppressSync) return;
-        int tessellation = (int)Math.Round(e.NewValue);
-        _engine.EditSettings(settings => settings.Tessellation = tessellation);
-    }
-
-    private void OnColorChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSync) return;
-        Settings.ColorEnabled = ColorEnableCheck.IsChecked == true;
-        Settings.Brightness = (float)BrightnessSlider.Value;
-        Settings.Contrast = (float)ContrastSlider.Value;
-        Settings.Gamma = (float)GammaSlider.Value;
-        _engine.RequestRender();
-    }
-
-    private void OnColorChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        => OnColorChanged(sender, (RoutedEventArgs)e);
-
-    private void OnEdgeBlendChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSync) return;
-        Settings.EdgeBlendEnabled = EdgeBlendCheck.IsChecked == true;
-        Settings.EdgeBlendLeft = (float)BlendLeftSlider.Value;
-        Settings.EdgeBlendRight = (float)BlendRightSlider.Value;
-        Settings.EdgeBlendTop = (float)BlendTopSlider.Value;
-        Settings.EdgeBlendBottom = (float)BlendBottomSlider.Value;
-        Settings.EdgeBlendGamma = (float)BlendGammaSlider.Value;
-        _engine.RequestRender();
-    }
-
-    private void OnEdgeBlendChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        => OnEdgeBlendChanged(sender, (RoutedEventArgs)e);
-
-    private void OnResetClick(object sender, RoutedEventArgs e)
-    {
-        _engine.History.Push(Settings);
-        Overlay.ClearSelection();
-        _engine.EditSettings(settings => settings.ResetGeometry());
-        SyncUiFromState();
-    }
-
-    private void OnUndoClick(object sender, RoutedEventArgs e)
-    {
-        bool changed = false;
-        _engine.EditSettings(settings =>
-        {
-            changed = _engine.History.Undo(settings);
-            if (changed) Overlay.ClearSelection();
-        });
-        if (changed) SyncUiFromState();
-    }
-
-    private void OnRedoClick(object sender, RoutedEventArgs e)
-    {
-        bool changed = false;
-        _engine.EditSettings(settings =>
-        {
-            changed = _engine.History.Redo(settings);
-            if (changed) Overlay.ClearSelection();
-        });
-        if (changed) SyncUiFromState();
     }
 
     // ---- 프리셋 -----------------------------------------------------------
@@ -488,8 +435,8 @@ public partial class MainWindow : Window
                 StatusText.Text = "Could not read the preset.";
                 return;
             }
-            ApplyPreset(preset, restoreSourceAndOutput: true);
-            StatusText.Text = $"Preset loaded: {preset.Name}";
+            string? problem = ApplyPreset(preset);
+            StatusText.Text = problem ?? $"Preset loaded: {preset.Name}";
         }
         catch (Exception ex)
         {
@@ -513,61 +460,60 @@ public partial class MainWindow : Window
 
     private Preset BuildPreset(string name)
         => Preset.FromState(name, Settings, _engine.Source ?? BuildSelectedTarget(),
-            _engine.OutputMonitor?.DeviceName ?? SelectedOutputMonitor()?.DeviceName,
+            SelectedOutputMonitor()?.DeviceName,
             _media.IsActive ? CurrentMediaState() : null);
 
     private PresetMedia CurrentMediaState() => new()
     {
         Kind = _media.Kind,
         Path = _media.Path,
+        Paths = _media.Paths,
         Loop = LoopCheck.IsChecked == true,
         Volume = VolumeSlider.Value,
         SlideIntervalSeconds = SlideIntervalSlider.Value,
     };
 
-    private void ApplyPreset(Preset preset, bool restoreSourceAndOutput)
+    /// <summary>보정값 · 출력 · 소스를 프리셋대로 되돌린다. 소스를 찾지 못했으면 그 이유를 돌려준다.</summary>
+    private string? ApplyPreset(Preset preset)
     {
-        _engine.History.Push(Settings);
-        Overlay.ClearSelection();
-        _engine.EditSettings(preset.ApplyTo);
+        CancelAutoStart(null);
+        _editor.Session.Apply(preset.ApplyTo);
 
-        if (restoreSourceAndOutput)
+        RefreshSourceLists();
+        if (SourceEnumerator.FindMonitor(_monitors, preset.Output.MonitorDeviceName) is { } monitor)
         {
-            RefreshSourceLists();
-            RestoreOutput(preset);
-            RestoreSource(preset);
+            SelectOutputMonitor(monitor.DeviceName);
+            StartOutput(monitor);
         }
 
-        SyncUiFromState();
+        string? problem = RestoreSource(preset);
         UpdateFeedbackWarning();
+        return problem;
     }
 
-    private void RestoreOutput(Preset preset)
+    private string? RestoreSource(Preset preset)
     {
-        MonitorInfo? monitor = SourceEnumerator.FindMonitor(_monitors, preset.Output.MonitorDeviceName);
-        if (monitor is null) return;
-
-        OutputMonitorCombo.SelectedIndex = IndexOfMonitor(monitor.DeviceName);
-        _engine.StartOutput(monitor);
-    }
-
-    private void RestoreSource(Preset preset)
-    {
-        if (preset.Source.Kind == CaptureSourceKind.Monitor)
+        if (preset.Media.IsActive)
         {
-            StatusText.Text = "Whole-monitor capture is no longer supported. Choose a source on the Built-in playback or Window tab.";
-            return;
+            RestoreMediaSelection(preset);
+            if (!File.Exists(_media.Path)) return $"Preset loaded, but its file was not found: {_media.Path}";
+            if (_engine.IsOutputActive) _ = StartCurrentMediaAsync();
+            return null;
         }
+
+        if (preset.Source.Kind == CaptureSourceKind.Monitor)
+            return "Whole-monitor capture is no longer supported. Choose a source on the Source tab.";
+
+        // 소스를 고르지 않고 저장한 프리셋이면 지금 소스를 그대로 둔다.
+        if (string.IsNullOrEmpty(preset.Source.MatchTitle) && string.IsNullOrEmpty(preset.Source.MatchProcess))
+            return null;
 
         WindowInfo? window = SourceEnumerator.FindWindow(_windows, preset.Source.MatchTitle, preset.Source.MatchProcess);
-        if (window is null)
-        {
-            StatusText.Text = "The window this preset captures was not found. Select one from the list.";
-            return;
-        }
+        if (window is null) return "Preset loaded, but the window it captures was not found. Select one on the Source tab.";
 
         SelectSourceWithoutStarting(WindowSourceTabIndex, _windows.IndexOf(window));
-        _engine.StartCapture(CaptureTarget.FromWindow(window));
+        if (_engine.IsOutputActive) _engine.StartCapture(CaptureTarget.FromWindow(window));
+        return null;
     }
 
     /// <summary>시작 시 지정된 프리셋(없으면 마지막 세션)을 복원하고 소스/출력을 미리 선택한다.</summary>
@@ -594,7 +540,7 @@ public partial class MainWindow : Window
             _engine.History.Clear();
             _startupPreset = preset;
 
-            OutputMonitorCombo.SelectedIndex = IndexOfMonitor(preset.Output.MonitorDeviceName);
+            SelectOutputMonitor(preset.Output.MonitorDeviceName);
             RestoreMediaSelection(preset);
             PreselectSource(preset);
 
@@ -617,19 +563,19 @@ public partial class MainWindow : Window
         {
             Kind = preset.Media.Kind,
             Path = preset.Media.Path,
+            Paths = preset.Media.Paths,
             Loop = preset.Media.Loop,
             Volume = preset.Media.Volume,
             SlideIntervalSeconds = preset.Media.SlideIntervalSeconds,
         };
-        _slidePaths.Clear();
+        _slidePaths = ImportSavedImages(_media.Paths);
 
         _suppressSync = true;
         try
         {
             LoopCheck.IsChecked = _media.Loop;
             VolumeSlider.Value = Math.Clamp(_media.Volume, 0.0, 1.0);
-            SlideIntervalSlider.Value = Math.Clamp(_media.SlideIntervalSeconds, 0.0, AppConfig.MaxSlideIntervalSeconds);
-            SlideIntervalText.Text = _media.SlideIntervalSeconds <= 0 ? "Manual" : $"{_media.SlideIntervalSeconds:F0} s";
+            SlideIntervalSlider.Value = _media.SlideIntervalSeconds;
         }
         finally
         {
@@ -638,6 +584,13 @@ public partial class MainWindow : Window
 
         SelectSourceWithoutStarting(MediaSourceTabIndex);
         UpdatePlaybackUi();
+    }
+
+    /// <summary>이미지 여러 장으로 된 슬라이드를 저장된 목록대로 되살린다(지워진 파일은 건너뛴다).</summary>
+    private static List<string> ImportSavedImages(List<string>? paths)
+    {
+        List<string>? existing = paths?.Where(File.Exists).ToList();
+        return existing is { Count: > 0 } ? SlideImporter.ImportImages(existing) : new List<string>();
     }
 
     /// <summary>프리셋에 기록된 소스를 목록에서 선택만 해 둔다(캡처는 시작하지 않는다).</summary>
@@ -652,48 +605,12 @@ public partial class MainWindow : Window
         SelectSourceWithoutStarting(WindowSourceTabIndex, _windows.IndexOf(window));
     }
 
-    // ---- UI 동기화 --------------------------------------------------------
-    private void SyncUiFromState()
-    {
-        _suppressSync = true;
-        try
-        {
-            CornerPinCheck.IsChecked = Settings.CornerPinEnabled;
-            BezierCheck.IsChecked = Settings.BezierEnabled;
-            TessellationSlider.Value = Settings.Tessellation;
-            GridSizeCombo.SelectedIndex = Settings.Grid.GridSize - AppConfig.MinGridSize;
+    // ---- 소스 표시 --------------------------------------------------------
 
-            EditModeCheck.IsChecked = Overlay.EditMode;
-            ControlGridCheck.IsChecked = Overlay.ShowControlGrid;
-            ReferenceGridCheck.IsChecked = Overlay.ShowReferenceGrid;
-            DiagonalCheck.IsChecked = Overlay.ShowDiagonals;
-            PatternCombo.SelectedIndex = (int)Overlay.Pattern;
-
-            ColorEnableCheck.IsChecked = Settings.ColorEnabled;
-            BrightnessSlider.Value = Settings.Brightness;
-            ContrastSlider.Value = Settings.Contrast;
-            GammaSlider.Value = Settings.Gamma;
-
-            EdgeBlendCheck.IsChecked = Settings.EdgeBlendEnabled;
-            BlendLeftSlider.Value = Settings.EdgeBlendLeft;
-            BlendRightSlider.Value = Settings.EdgeBlendRight;
-            BlendTopSlider.Value = Settings.EdgeBlendTop;
-            BlendBottomSlider.Value = Settings.EdgeBlendBottom;
-            BlendGammaSlider.Value = Settings.EdgeBlendGamma;
-
-            UndoButton.IsEnabled = _engine.History.CanUndo;
-            RedoButton.IsEnabled = _engine.History.CanRedo;
-        }
-        finally
-        {
-            _suppressSync = false;
-        }
-    }
-
-    /// <summary>소스와 출력이 같은 모니터이면 피드백 루프 경고를 표시한다.</summary>
+    /// <summary>소스 창이 출력 모니터에 있으면 출력이 그 창을 덮는다고 알린다.</summary>
     private void UpdateFeedbackWarning()
     {
-        MonitorInfo? output = _engine.OutputMonitor ?? SelectedOutputMonitor();
+        MonitorInfo? output = SelectedOutputMonitor();
         if (output is null)
         {
             FeedbackWarningArea.Visibility = Visibility.Collapsed;
@@ -714,16 +631,17 @@ public partial class MainWindow : Window
     // ---- DWM 썸네일 미리보기 ---------------------------------------------
     private void OnWindowLayoutChanged(object sender, EventArgs e) => UpdateThumbnail();
 
-    /// <summary>미리보기는 [창] 탭에서만 쓴다. 다른 탭에서는 자리만 차지한다.</summary>
-    private void UpdatePreviewVisibility()
-        => PreviewArea.Visibility = IsWindowSourceTab ? Visibility.Visible : Visibility.Collapsed;
+    private void OnPreviewAreaVisibleChanged(object sender, DependencyPropertyChangedEventArgs e) => UpdateThumbnail();
+
+    private void OnPreviewAreaSizeChanged(object sender, SizeChangedEventArgs e) => UpdateThumbnail();
 
     private void UpdateThumbnail()
     {
         IntPtr destination = new WindowInteropHelper(this).Handle;
         if (destination == IntPtr.Zero) return;
 
-        IntPtr sourceHandle = IsWindowSourceTab ? SelectedWindow()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
+        // 썸네일은 DWM 이 창 위에 직접 그린다. 다른 탭으로 옮겼을 때 떼어 내지 않으면 그 탭을 덮는다.
+        IntPtr sourceHandle = PreviewArea.IsVisible ? SelectedWindow()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
         if (sourceHandle == IntPtr.Zero || !Win32.IsWindow(sourceHandle))
         {
             UnregisterThumbnail();
@@ -790,22 +708,19 @@ public partial class MainWindow : Window
     private void UpdatePlaybackUi()
     {
         bool mediaActive = _engine.IsMediaActive;
-        PlaybackGroup.IsEnabled = mediaActive;
-
         VideoPlayer? video = _engine.Video;
         SlideDeck? slides = _engine.Slides;
 
-        bool hasVideo = video is not null && video.IsOpen;
-        PositionSlider.IsEnabled = hasVideo;
-        RestartMediaButton.IsEnabled = hasVideo;
-        VolumeSlider.IsEnabled = hasVideo;
-        PreviousSlideButton.IsEnabled = slides is not null && slides.Count > 1;
-        NextSlideButton.IsEnabled = slides is not null && slides.Count > 1;
-        SlideIntervalSlider.IsEnabled = slides is not null;
+        PlaybackPanel.Visibility = _media.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        PlaybackPanel.IsEnabled = mediaActive;
+        VideoControls.Visibility = _media.IsVideo ? Visibility.Visible : Visibility.Collapsed;
+        VideoOptions.Visibility = VideoControls.Visibility;
+        SlideControls.Visibility = _media.IsSlides ? Visibility.Visible : Visibility.Collapsed;
+        CloseMediaButton.IsEnabled = _media.IsActive;
 
-        if (hasVideo)
+        if (video is not null && video.IsOpen)
         {
-            double duration = video!.Duration;
+            double duration = video.Duration;
             double position = video.Position;
             _updatingPosition = true;
             try
@@ -820,20 +735,31 @@ public partial class MainWindow : Window
                 _updatingPosition = false;
             }
             PositionText.Text = $"{FormatTime(position)} / {FormatTime(duration)}";
+            PlayPauseButton.Content = video.IsPaused ? "Play" : "Pause";
         }
         else
         {
             PositionText.Text = "0:00 / 0:00";
+            PlayPauseButton.Content = "Play";
         }
 
+        bool severalSlides = slides is not null && slides.Count > 1;
+        PreviousSlideButton.IsEnabled = severalSlides;
+        NextSlideButton.IsEnabled = severalSlides;
         SlideIndexText.Text = slides is not null && slides.Count > 0
             ? $"{slides.CurrentIndex + 1} / {slides.Count}"
             : string.Empty;
 
-        MediaFileText.Text = _media.IsActive
-            ? $"{(_media.IsVideo ? "Video" : "Slides")}: {Path.GetFileName(_media.Path)}" +
-              (mediaActive ? "  (playing)" : "  (idle)")
-            : "No file open.";
+        if (!_media.IsActive)
+        {
+            MediaFileText.Text = "No file open.";
+            return;
+        }
+
+        string count = _media.Paths is { Count: > 1 } paths ? $" and {paths.Count - 1} more" : string.Empty;
+        string description = $"{(_media.IsVideo ? "Video" : "Slides")}: {Path.GetFileName(_media.Path)}{count}";
+        MediaFileText.Text = description;
+        PlaybackTitle.Text = _engine.IsOutputActive ? description : $"{description} — press Start output to play";
     }
 
     private static string FormatTime(double seconds)
@@ -856,7 +782,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog { Filter = BuildVideoFilter(), Title = "Choose a video to play" };
         if (dialog.ShowDialog(this) != true) return;
 
-        _slidePaths.Clear();
+        _slidePaths = new List<string>();
         _media = new PresetMedia
         {
             Kind = PresetMedia.KindVideo,
@@ -883,16 +809,22 @@ public partial class MainWindow : Window
         {
             // 이미지 여러 장을 그대로 슬라이드로 사용한다.
             _slidePaths = SlideImporter.ImportImages(dialog.FileNames);
+            // 대화상자는 마지막에 고른 파일을 맨 앞에 준다. 화면에 표시하는 이름은 실제 첫 장이어야 한다.
+            if (_slidePaths.Count > 0) primary = _slidePaths[0];
         }
         else
         {
-            _slidePaths.Clear();
+            // 앞서 연 묶음의 목록을 프리셋이 아직 가리킬 수 있으므로 비우지 않고 새로 만든다.
+            _slidePaths = new List<string>();
         }
 
         _media = new PresetMedia
         {
             Kind = PresetMedia.KindSlides,
             Path = primary,
+            Paths = _slidePaths.Count > 1 ? _slidePaths : null,
+            Loop = LoopCheck.IsChecked == true,
+            Volume = VolumeSlider.Value,
             SlideIntervalSeconds = SlideIntervalSlider.Value,
         };
         SelectSourceWithoutStarting(MediaSourceTabIndex);
@@ -904,7 +836,7 @@ public partial class MainWindow : Window
         StopSlideAdvanceTimer();
         _engine.StopSource();
         _media = new PresetMedia();
-        _slidePaths.Clear();
+        _slidePaths = new List<string>();
         UpdatePlaybackUi();
         StatusText.Text = "Built-in playback closed.";
     }
@@ -912,10 +844,11 @@ public partial class MainWindow : Window
     /// <summary>현재 선택된 미디어를 실제로 재생한다(필요하면 출력 창을 먼저 연다).</summary>
     private async Task<bool> StartCurrentMediaAsync()
     {
-        if (!_media.IsActive || _media.Path is null) return false;
-        if (!File.Exists(_media.Path))
+        PresetMedia media = _media;
+        if (!media.IsActive || media.Path is null || ReferenceEquals(media, _startingMedia)) return false;
+        if (!File.Exists(media.Path) && _slidePaths.Count == 0)
         {
-            StatusText.Text = $"File not found: {_media.Path}";
+            StatusText.Text = $"File not found: {media.Path}";
             return false;
         }
         if (!EnsureOutputStarted()) return false;
@@ -923,21 +856,33 @@ public partial class MainWindow : Window
         CancelAutoStart(null);
         StopSlideAdvanceTimer();
 
-        if (_media.IsVideo)
+        if (media.IsVideo)
         {
-            _engine.StartVideo(_media.Path, _media.Loop, _media.Volume);
+            _engine.StartVideo(media.Path, media.Loop, media.Volume);
             UpdatePlaybackUi();
             return _engine.ActiveSourceKind == ProjectionSourceKind.Video;
         }
 
         if (_slidePaths.Count == 0)
         {
-            List<string>? imported = await ImportSlidesAsync(_media.Path);
+            _startingMedia = media;
+            List<string>? imported;
+            try
+            {
+                imported = await ImportSlidesAsync(media.Path);
+            }
+            finally
+            {
+                if (ReferenceEquals(_startingMedia, media)) _startingMedia = null;
+            }
+
+            // 변환하는 동안 다른 파일을 열었거나 출력을 껐으면, 늦게 끝난 이쪽이 화면을 빼앗으면 안 된다.
+            if (!ReferenceEquals(media, _media) || !_engine.IsOutputActive || !IsMediaSourceTab) return false;
             if (imported is null || imported.Count == 0) return false;
             _slidePaths = imported;
         }
 
-        _engine.StartSlides(_slidePaths, Path.GetFileName(_media.Path), _media.Path);
+        _engine.StartSlides(_slidePaths, Path.GetFileName(media.Path), media.Path);
         RestartSlideAdvanceTimer();
         UpdatePlaybackUi();
         return _engine.ActiveSourceKind == ProjectionSourceKind.Slides;
@@ -969,7 +914,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Choose an output monitor first.";
             return false;
         }
-        _engine.StartOutput(monitor);
+        StartOutput(monitor);
         return _engine.IsOutputActive;
     }
 
@@ -1018,11 +963,9 @@ public partial class MainWindow : Window
         UpdatePlaybackUi();
     }
 
-    private void OnSlideIntervalChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void OnSlideIntervalChanged(object? sender, EventArgs e)
     {
-        if (_suppressSync) return;
-        _media.SlideIntervalSeconds = e.NewValue;
-        SlideIntervalText.Text = e.NewValue <= 0 ? "Manual" : $"{e.NewValue:F0} s";
+        _media.SlideIntervalSeconds = SlideIntervalSlider.Value;
         RestartSlideAdvanceTimer();
     }
 
@@ -1115,8 +1058,8 @@ public partial class MainWindow : Window
         SaveAppSettings(quiet: true);
     }
 
-    private void OnAutoStartOptionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        => OnAutoStartOptionChanged(sender, (RoutedEventArgs)e);
+    private void OnAutoStartOptionChanged(object? sender, EventArgs e)
+        => OnAutoStartOptionChanged(this, new RoutedEventArgs());
 
     private void OnChooseStartupPresetClick(object sender, RoutedEventArgs e)
     {
@@ -1201,7 +1144,12 @@ public partial class MainWindow : Window
                 FailAutoStartIfExpired("Auto-start: no output monitor found.");
                 return;
             }
-            _engine.StartOutput(monitor);
+            StartOutput(monitor);
+            if (!_engine.IsOutputActive)
+            {
+                FailAutoStartIfExpired("Auto-start: could not open the output window.");
+                return;
+            }
         }
 
         // 내부 재생이 지정되어 있으면 캡처 대신 미디어를 시작한다.
@@ -1265,7 +1213,6 @@ public partial class MainWindow : Window
         if (message is not null) StatusText.Text = message;
     }
 
-    // ---- 종료 -------------------------------------------------------------
     // ---- 버전 · 자동 업데이트 ---------------------------------------------
     private void OnUpdateOptionChanged(object sender, RoutedEventArgs e)
     {
@@ -1302,7 +1249,7 @@ public partial class MainWindow : Window
             _stagedUpdatePath = null;
             ApplyUpdateButton.Visibility = Visibility.Visible;
             UpdateStatusText.Text = FormatReleaseSummary(release);
-            StatusText.Text = $"Version {release.Version} is available. Install it under 8. Version · updates.";
+            StatusText.Text = $"Version {release.Version} is available. Install it under Setup, Version · updates.";
         }
         catch (Exception ex)
         {
@@ -1402,11 +1349,13 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---- 종료 -------------------------------------------------------------
     private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
     {
         CancelAutoStart(null);
         StopSlideAdvanceTimer();
         _playbackTimer?.Stop();
+        _engine.PreviewEnabled = false;
         PresetStore.SaveLastSession(BuildPreset("last-session"));
         AppSettingsStore.TrySave(_appSettings, out _);
         UnregisterThumbnail();

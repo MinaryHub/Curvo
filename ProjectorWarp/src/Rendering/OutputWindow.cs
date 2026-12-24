@@ -46,7 +46,8 @@ internal sealed class OutputWindow : IDisposable
         CreateSwapChain();
     }
 
-    public event Action<int>? KeyDown;
+    /// <summary>가상 키 코드와, 누르고 있어서 반복된 입력인지 여부.</summary>
+    public event Action<int, bool>? KeyDown;
 
     public event Action<Vector2, OutputMouseButton>? MouseDown;
 
@@ -60,6 +61,12 @@ internal sealed class OutputWindow : IDisposable
     public event Action? MouseCaptureLost;
 
     public event Action? Closed;
+
+    /// <summary>모니터 해상도 · 배치가 바뀌거나 연결이 끊겼다 돌아왔을 때.</summary>
+    public event Action? DisplayChanged;
+
+    /// <summary>편집 중이면 십자 커서를 보여 준다. 그 밖에는 투사 화면에 커서가 남지 않게 숨긴다.</summary>
+    public Func<bool>? IsEditing { get; set; }
 
     public IntPtr Handle => _handle;
 
@@ -214,6 +221,13 @@ internal sealed class OutputWindow : IDisposable
             Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
     }
 
+    /// <summary>모니터 정보만 새로 받아 두고, 전체 화면이면 바뀐 크기와 위치에 다시 맞춘다.</summary>
+    public void RefitToMonitor(MonitorInfo monitor)
+    {
+        if (_isFullscreen) MoveToMonitor(monitor);
+        else _monitor = monitor;
+    }
+
     /// <summary>다른 모니터로 출력 창을 옮긴다.</summary>
     public void MoveToMonitor(MonitorInfo monitor)
     {
@@ -249,7 +263,15 @@ internal sealed class OutputWindow : IDisposable
                 return new IntPtr(1); // 배경 지우기를 막아 깜빡임을 없앤다.
 
             case Win32.WM_KEYDOWN:
-                KeyDown?.Invoke((int)wParam);
+                KeyDown?.Invoke((int)wParam, ((long)lParam & Win32.KeyRepeatFlag) != 0);
+                return IntPtr.Zero;
+
+            case Win32.WM_SETCURSOR when Win32.LoWord(lParam) == Win32.HTCLIENT:
+                Win32.SetCursor(CurrentCursor());
+                return new IntPtr(1);
+
+            case Win32.WM_DISPLAYCHANGE:
+                DisplayChanged?.Invoke();
                 return IntPtr.Zero;
 
             case Win32.WM_LBUTTONDOWN:
@@ -266,8 +288,10 @@ internal sealed class OutputWindow : IDisposable
                 return IntPtr.Zero;
 
             case Win32.WM_LBUTTONUP:
-                Win32.ReleaseCapture();
+                // ReleaseCapture 는 WM_CAPTURECHANGED 를 그 자리에서 보낸다. 먼저 부르면 버튼을 뗀 일이
+                // 끌기 취소로 둔갑해, 상자로 고른 것이 사라진다.
                 MouseUp?.Invoke(ToNormalized(lParam), OutputMouseButton.Left);
+                Win32.ReleaseCapture();
                 return IntPtr.Zero;
 
             case Win32.WM_RBUTTONUP:
@@ -275,7 +299,7 @@ internal sealed class OutputWindow : IDisposable
                 return IntPtr.Zero;
 
             case Win32.WM_CAPTURECHANGED:
-                // 정상적인 버튼 떼기(ReleaseCapture)에서도 오지만 그때는 드래그가 이미 끝나 있어 무해하다.
+                // 버튼을 정상적으로 뗐을 때도 오지만, 그때는 끌기가 이미 끝나 있어 무해하다.
                 MouseCaptureLost?.Invoke();
                 return IntPtr.Zero;
 
@@ -288,6 +312,12 @@ internal sealed class OutputWindow : IDisposable
                 return IntPtr.Zero;
         }
         return Win32.DefWindowProcW(hWnd, message, wParam, lParam);
+    }
+
+    private IntPtr CurrentCursor()
+    {
+        if (IsEditing?.Invoke() == true) return Win32.LoadCursorW(IntPtr.Zero, new IntPtr(Win32.IDC_CROSS));
+        return _isFullscreen ? IntPtr.Zero : Win32.LoadCursorW(IntPtr.Zero, new IntPtr(Win32.IDC_ARROW));
     }
 
     private Vector2 ToNormalized(IntPtr lParam)

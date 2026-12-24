@@ -42,14 +42,15 @@ internal sealed class PatternListItem
     public override string ToString() => Label;
 }
 
-/// <summary>제어점 격자 크기 콤보 항목.</summary>
-internal sealed class GridSizeListItem
+/// <summary>제어점 사이를 잇는 방식 콤보 항목.</summary>
+internal sealed record InterpolationListItem(MeshInterpolation Interpolation, string Label)
 {
-    public required int Size { get; init; }
-
-    public string Label => $"{Size} x {Size} ({Size * Size} control points)";
-
-    public static GridSizeListItem Create(int size) => new() { Size = size };
+    public static readonly InterpolationListItem[] All =
+    {
+        new(MeshInterpolation.Bezier, "Bézier — bends the whole picture gently"),
+        new(MeshInterpolation.Smooth, "Smooth — passes through every point"),
+        new(MeshInterpolation.Linear, "Straight — sharp folds between points"),
+    };
 
     public override string ToString() => Label;
 }

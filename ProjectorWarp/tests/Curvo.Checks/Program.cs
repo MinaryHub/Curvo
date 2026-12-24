@@ -44,7 +44,7 @@ catch (Exception ex)
         for (float u = 0; u <= 1.0001f; u += 0.125f)
             for (float v = 0; v <= 1.0001f; v += 0.125f)
             {
-                Vector2 p = Bezier.Evaluate(grid.Points, size, u, v);
+                Vector2 p = grid.Evaluate(u, v);
                 if (MathF.Abs(p.X - u) > 1e-4f || MathF.Abs(p.Y - v) > 1e-4f) ok = false;
             }
     }
@@ -61,17 +61,17 @@ catch (Exception ex)
     var before = new List<Vector2>();
     for (float u = 0; u <= 1.0001f; u += 0.1f)
         for (float v = 0; v <= 1.0001f; v += 0.1f)
-            before.Add(Bezier.Evaluate(grid.Points, 4, u, v));
+            before.Add(grid.Evaluate(u, v));
 
     var elevated = grid.Clone();
-    elevated.Resize(6);
+    elevated.Resize(6, 6);
 
     int index = 0;
     float maxError = 0;
     for (float u = 0; u <= 1.0001f; u += 0.1f)
         for (float v = 0; v <= 1.0001f; v += 0.1f)
         {
-            Vector2 after = Bezier.Evaluate(elevated.Points, 6, u, v);
+            Vector2 after = elevated.Evaluate(u, v);
             maxError = MathF.Max(maxError, Vector2.Distance(before[index++], after));
         }
     Check(maxError < 1e-4f, $"degree elevation preserves surface (max error {maxError:E2})");
@@ -100,11 +100,11 @@ catch (Exception ex)
     Check(roundTrip < 1e-4f, $"homography inverse round trip (error {roundTrip:E2})");
 }
 
-// 5. 메시 생성 — 보정 없음이면 격자 그대로, 텍스처 좌표 w=1
+// 5. 메시 생성 — 보정 없음이면 격자 그대로, 동차 좌표 w=1
 {
     var settings = new WarpSettings { Tessellation = 16 };
     var vertices = new WarpVertex[MeshBuilder.VertexCount(16)];
-    MeshBuilder.BuildVertices(settings, vertices);
+    MeshBuilder.BuildVertices(settings, 16.0f / 9.0f, vertices);
 
     bool ok = true;
     int side = 17;
@@ -114,7 +114,8 @@ catch (Exception ex)
             WarpVertex vertex = vertices[row * side + column];
             float u = column / 16.0f, v = row / 16.0f;
             if (MathF.Abs(vertex.Position.X - u) > 1e-4f || MathF.Abs(vertex.Position.Y - v) > 1e-4f) ok = false;
-            if (MathF.Abs(vertex.TexCoord.Z - 1.0f) > 1e-6f) ok = false;
+            if (MathF.Abs(vertex.Position.Z - 1.0f) > 1e-6f) ok = false;
+            if (MathF.Abs(vertex.TexCoord.X - u) > 1e-6f || MathF.Abs(vertex.TexCoord.Y - v) > 1e-6f) ok = false;
         }
     Check(ok, "mesh identity without correction");
 
@@ -132,24 +133,18 @@ catch (Exception ex)
     });
 
     var vertices = new WarpVertex[MeshBuilder.VertexCount(16)];
-    MeshBuilder.BuildVertices(settings, vertices);
+    MeshBuilder.BuildVertices(settings, 16.0f / 9.0f, vertices);
     int side = 17;
     float error = 0;
-    error = MathF.Max(error, Vector2.Distance(vertices[0].Position, settings.CornerPoints[0]));
-    error = MathF.Max(error, Vector2.Distance(vertices[side - 1].Position, settings.CornerPoints[1]));
-    error = MathF.Max(error, Vector2.Distance(vertices[side * side - 1].Position, settings.CornerPoints[2]));
-    error = MathF.Max(error, Vector2.Distance(vertices[side * (side - 1)].Position, settings.CornerPoints[3]));
+    error = MathF.Max(error, Vector2.Distance(vertices[0].Projected, settings.CornerPoints[0]));
+    error = MathF.Max(error, Vector2.Distance(vertices[side - 1].Projected, settings.CornerPoints[1]));
+    error = MathF.Max(error, Vector2.Distance(vertices[side * side - 1].Projected, settings.CornerPoints[2]));
+    error = MathF.Max(error, Vector2.Distance(vertices[side * (side - 1)].Projected, settings.CornerPoints[3]));
     Check(error < 1e-5f, $"corner pin mesh corners (error {error:E2})");
 }
 
-// 7. 프리셋 왕복(제어점 직렬화)
-{
-    var grid = new ControlPointGrid(5);
-    grid[7] = new Vector2(0.33f, 0.44f);
-    float[] flat = grid.ToFlatArray();
-    ControlPointGrid restored = ControlPointGrid.FromFlatArray(5, flat);
-    Check(restored.GridSize == 5 && Vector2.Distance(restored[7], grid[7]) < 1e-6f, "control point serialization round trip");
-}
+// 7. 새 변형 기능(모양 · 배치 · 내용 배치 · 격자 보간 · 편집 조작 · 프리셋 v2)
+WarpChecks.Run(Check);
 
 // 8. 실행 취소 / 다시 실행
 {
@@ -168,13 +163,26 @@ GraphicsDevice? graphics = null;
 try
 {
     graphics = GraphicsDevice.Create();
-    Check(graphics.Device is not null && graphics.WinRTDevice is not null && graphics.Factory is not null,
-        "d3d11 device + winrt interop device");
+    Check(graphics.Device is not null && graphics.Factory is not null, "d3d11 device");
 }
 catch (Exception ex)
 {
     Console.WriteLine(ex.Message);
-    Check(false, "d3d11 device + winrt interop device");
+    Check(false, "d3d11 device");
+}
+
+// 9-b. 캡처에만 쓰는 WinRT 래퍼. 창 캡처를 지원하지 않는 OS 에서는 만들 일이 없다.
+if (graphics is not null && CaptureEngine.IsSupported)
+{
+    try
+    {
+        Check(graphics.WinRTDevice is not null, "winrt interop device");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine(ex.Message);
+        Check(false, "winrt interop device");
+    }
 }
 
 // 10. 워핑 렌더러 리소스(셰이더 · 입력 레이아웃 · 상태 객체) 생성
@@ -189,6 +197,20 @@ if (graphics is not null)
     {
         Console.WriteLine(ex.Message);
         Check(false, "warp renderer resources (shaders, input layouts, states)");
+    }
+}
+
+// 10-b. 새 변형을 실제로 그려 픽셀을 확인한다(화면 밖 렌더 타겟).
+if (graphics is not null)
+{
+    try
+    {
+        WarpPixelChecks.Run(graphics, Check);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine(ex.ToString());
+        Check(false, "warp pixels");
     }
 }
 
@@ -262,6 +284,15 @@ if (graphics is not null && monitors.Count > 0)
             $"output window swapchain + present ({window.Width}x{window.Height} on {target.DeviceName})");
         Check(window.IsExcludedFromCapture, "output window excluded from capture (WDA_EXCLUDEFROMCAPTURE)");
 
+        // 버튼을 떼면 "뗐음"이 "캡처를 잃음(끌기 취소)"보다 먼저 와야 상자 선택이 살아남는다.
+        var mouseEvents = new List<string>();
+        window.MouseDown += (_, _) => mouseEvents.Add("down");
+        window.MouseUp += (_, _) => mouseEvents.Add("up");
+        window.MouseCaptureLost += () => mouseEvents.Add("lost");
+        TestInput.SendMessageW(window.Handle, Win32.WM_LBUTTONDOWN, IntPtr.Zero, IntPtr.Zero);
+        TestInput.SendMessageW(window.Handle, Win32.WM_LBUTTONUP, IntPtr.Zero, IntPtr.Zero);
+        Check(mouseEvents.IndexOf("up") == 1, $"button release arrives before capture loss ({string.Join(", ", mouseEvents)})");
+
         // 항상 위는 기본으로 꺼져 있어야 하고, 켜면 WS_EX_TOPMOST 가 붙어야 한다.
         bool topmostStyle() =>
             (Win32.GetWindowLongPtr(window.Handle, Win32.GWL_EXSTYLE).ToInt64() & Win32.WS_EX_TOPMOST) != 0;
@@ -333,7 +364,7 @@ if (graphics is not null && monitors.Count > 0)
     try
     {
         var settings = new WarpSettings { CornerPinEnabled = true, Tessellation = 96 };
-        settings.Grid.Resize(5);
+        settings.Grid.Resize(5, 5);
         settings.Grid[6] = new Vector2(0.4f, 0.6f);
         settings.EdgeBlendEnabled = true;
         settings.EdgeBlendLeft = 0.15f;
@@ -345,7 +376,7 @@ if (graphics is not null && monitors.Count > 0)
         var restored = new WarpSettings();
         read!.ApplyTo(restored);
 
-        Check(restored.CornerPinEnabled && restored.Tessellation == 96 && restored.Grid.GridSize == 5
+        Check(restored.CornerPinEnabled && restored.Tessellation == 96 && restored.Grid.Columns == 5 && restored.Grid.Rows == 5
               && Vector2.Distance(restored.Grid[6], settings.Grid[6]) < 1e-6f
               && restored.EdgeBlendEnabled && MathF.Abs(restored.EdgeBlendLeft - 0.15f) < 1e-6f
               && read.Output.MonitorDeviceName == @"\\.\DISPLAY1",
@@ -479,7 +510,9 @@ if (graphics is not null)
             deck.Load(images, "images");
             bool first = deck.CurrentTexture is not null && NotBlank(graphics, deck.CurrentTexture);
             bool advanced = deck.Next() && deck.CurrentIndex == 1 && deck.CurrentTexture is not null;
-            bool wrapped = deck.Next() && deck.CurrentIndex == 0;
+            bool wrapped = true;
+            for (int i = 1; i < images.Count; i++) wrapped &= deck.Next(); // 끝까지 넘기면 처음으로 돌아온다
+            wrapped &= deck.CurrentIndex == 0;
             Check(images.Count >= 2 && first && advanced && wrapped,
                 $"image slides load and advance ({images.Count} slides, {deck.CurrentSize.Width}x{deck.CurrentSize.Height})");
         }
@@ -574,7 +607,10 @@ if (graphics is not null && monitors.Count > 0)
                 }
             }
         }
-        Check(videoRendered, "video frame warped and presented to output window");
+        if (clipPath is null)
+            Console.WriteLine("SKIP  video frame warped and presented (샘플 동영상 인자가 없음)");
+        else
+            Check(videoRendered, "video frame warped and presented to output window");
 
         bool slideRendered = false;
         if (folder is not null)
@@ -620,9 +656,10 @@ if (graphics is not null && monitors.Count > 0 && args.FirstOrDefault(File.Exist
         engine.StartOutput(monitors[^1]);
         engine.StartVideo(loopClip, loop: true, volume: 0.0);
 
-        // 첫 프레임이 나올 때까지 기다린다.
-        var ready = DateTime.UtcNow + TimeSpan.FromSeconds(8);
-        while (DateTime.UtcNow < ready && engine.RenderCount == 0) Thread.Sleep(20);
+        // 동영상의 첫 프레임이 나올 때까지 기다린다. 그리기 횟수로 판단하면 안 된다.
+        // 출력을 켤 때 빈 화면을 먼저 한 번 그리므로, 파일을 여는 동안을 재게 된다.
+        var ready = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < ready && engine.Video?.FrameTexture is null) Thread.Sleep(20);
 
         long before = engine.RenderCount;
         var window = Stopwatch.StartNew();
@@ -753,4 +790,11 @@ static bool NotBlank(GraphicsDevice graphics, ID3D11Texture2D source)
             graphics.Context.Unmap(staging, 0);
         }
     }
+}
+
+/// <summary>사람이 마우스를 쓴 것처럼 창에 메시지를 보낸다.</summary>
+internal static class TestInput
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    internal static extern IntPtr SendMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 }
