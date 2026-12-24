@@ -60,6 +60,46 @@ internal readonly struct Homography
         });
     }
 
+    /// <summary>행 우선 3x3 값으로 직접 만든다(배치 변환처럼 식으로 구한 행렬용).</summary>
+    public static Homography FromRows(
+        float m11, float m12, float m13,
+        float m21, float m22, float m23,
+        float m31, float m32, float m33) => new(new[] { m11, m12, m13, m21, m22, m23, m31, m32, m33 });
+
+    /// <summary>두 변환을 합친다. 결과는 inner 를 먼저, outer 를 나중에 적용한 것과 같다.</summary>
+    public static Homography Compose(in Homography outer, in Homography inner)
+    {
+        float[] a = outer._m ?? IdentityMatrix;
+        float[] b = inner._m ?? IdentityMatrix;
+        var result = new float[9];
+        for (int row = 0; row < 3; row++)
+        {
+            for (int column = 0; column < 3; column++)
+            {
+                result[row * 3 + column] =
+                    a[row * 3] * b[column] + a[row * 3 + 1] * b[3 + column] + a[row * 3 + 2] * b[6 + column];
+            }
+        }
+        return new Homography(result);
+    }
+
+    /// <summary>
+    /// 네 점(좌상, 우상, 우하, 좌하)이 뒤집히지 않은 볼록 사각형인지.
+    /// 오목하거나 꼬인 사각형의 호모그래피는 내부에 소실선(w = 0)이 지나가 화면이 찢어진다.
+    /// </summary>
+    public static bool IsConvexQuad(IReadOnlyList<Vector2> corners)
+    {
+        const float MinimumCross = 1e-4f;
+        if (corners.Count != 4) return false;
+        for (int i = 0; i < 4; i++)
+        {
+            Vector2 a = corners[i], b = corners[(i + 1) % 4], c = corners[(i + 2) % 4];
+            Vector2 first = b - a, second = c - b;
+            if (!(first.X * second.Y - first.Y * second.X > MinimumCross)) return false;
+        }
+        return true;
+    }
+
     /// <summary>부분 피벗팅 가우스 소거. 실패(특이 행렬) 시 false.</summary>
     private static bool SolveGauss(Span<float> augmented, int n, Span<float> solution)
     {

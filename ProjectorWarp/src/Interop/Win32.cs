@@ -67,9 +67,17 @@ internal static class Win32
     public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_DPICHANGED = 0x02E0;
 
+    public const int HTCLIENT = 1;
+    /// <summary>WM_KEYDOWN 의 lParam 비트 30: 키를 누르고 있어 반복된 메시지.</summary>
+    public const long KeyRepeatFlag = 1L << 30;
+
+    public const int VK_TAB = 0x09;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_ESCAPE = 0x1B;
+    public const int VK_SPACE = 0x20;
+    public const int VK_PRIOR = 0x21;
+    public const int VK_NEXT = 0x22;
     public const int VK_LEFT = 0x25;
     public const int VK_UP = 0x26;
     public const int VK_RIGHT = 0x27;

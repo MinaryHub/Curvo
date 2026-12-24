@@ -58,7 +58,7 @@ internal sealed class VideoPlayer : IDisposable
 
     public ID3D11Texture2D? FrameTexture => _frameTexture;
 
-    public bool IsPaused => _engine?.IsPaused() ?? true;
+    public bool IsPaused => _ended || (_engine?.IsPaused() ?? true);
 
     public bool HasVideo => _engine?.HasVideo() ?? false;
 
@@ -80,6 +80,7 @@ internal sealed class VideoPlayer : IDisposable
             try
             {
                 _engine.SetCurrentTime(Math.Max(0.0, value));
+                _ended = false;
             }
             catch (COMException)
             {
@@ -112,6 +113,9 @@ internal sealed class VideoPlayer : IDisposable
             _mediaFoundationStarted = true;
         }
     }
+
+    /// <summary>끝까지 재생되어 멈춘 상태. Media Engine 은 이때도 "일시정지" 가 아니라고 답한다.</summary>
+    private volatile bool _ended;
 
     /// <summary>파일을 열고 재생을 시작한다.</summary>
     public void Open(string path, bool loop, double volume, bool autoPlay = true)
@@ -171,7 +175,9 @@ internal sealed class VideoPlayer : IDisposable
     public void TogglePlayPause()
     {
         if (_engine is null) return;
-        if (_engine.IsPaused()) _engine.Play();
+        // 끝난 뒤의 [재생] 은 일시정지가 아니라 처음부터 다시 재생이어야 한다.
+        if (_ended) Restart();
+        else if (_engine.IsPaused()) _engine.Play();
         else _engine.Pause();
     }
 
@@ -253,6 +259,7 @@ internal sealed class VideoPlayer : IDisposable
                 break;
 
             case MediaEngineEvent.Ended:
+                _ended = true;
                 Ended?.Invoke();
                 break;
         }
@@ -314,6 +321,7 @@ internal sealed class VideoPlayer : IDisposable
         _frameTexture?.Dispose();
         _frameTexture = null;
         _frameSize = default;
+        _ended = false;
         CurrentPath = null;
     }
 

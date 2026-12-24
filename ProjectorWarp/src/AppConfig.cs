@@ -11,10 +11,24 @@ internal static class AppConfig
     public const string OutputWindowClassName = "CurvoOutputWindow";
     public const string OutputWindowTitle = "Curvo Output";
 
-    // ---- 베지어 제어점 격자 ----------------------------------------------
-    public const int MinGridSize = 3;
-    public const int MaxGridSize = 6;
+    // ---- 제어점 격자 ------------------------------------------------------
+    /// <summary>행 · 열 각각의 제어점 수.</summary>
+    public const int MinGridSize = 2;
+    public const int MaxGridSize = 12;
     public const int DefaultGridSize = 4;
+    /// <summary>제어점을 화면 밖으로 조금 끌어낼 수 있도록 허용하는 범위.</summary>
+    public const float MinControlCoordinate = -0.5f;
+    public const float MaxControlCoordinate = 1.5f;
+
+    // ---- 표면 모양 · 배치 -------------------------------------------------
+    public const int MaxShapes = 8;
+    public const float MinPlacementScale = 0.1f;
+    public const float MaxPlacementScale = 2.0f;
+    public const float MaxCrop = 0.45f;
+    public const float MinZoom = 0.25f;
+    public const float MaxZoom = 8.0f;
+    public const int MaxRepeat = 8;
+    public const int MaxKaleidoscope = 24;
 
     // ---- 테셀레이션 -------------------------------------------------------
     public const int MinTessellation = 16;
@@ -31,9 +45,13 @@ internal static class AppConfig
     public const float DefaultBrightness = 1.0f;
     public const float DefaultContrast = 1.0f;
     public const float DefaultGamma = 1.0f;
+    public const float MaxSaturation = 2.0f;
+    public const float MaxChannelGain = 1.5f;
 
     // ---- 엣지 블렌딩 ------------------------------------------------------
     public const float MaxEdgeBlendWidth = 0.5f;
+    public const float MinEdgeBlendGamma = 0.5f;
+    public const float MaxEdgeBlendGamma = 4.0f;
     public const float DefaultEdgeBlendGamma = 2.2f;
 
     // ---- 편집 오버레이 ----------------------------------------------------
@@ -65,15 +83,26 @@ internal static class AppConfig
     /// </summary>
     public const int VideoFramePollIntervalMilliseconds = 2;
 
+    // ---- 컨트롤 패널 미리보기 ---------------------------------------------
+    /// <summary>미리보기 긴 변의 픽셀 수.</summary>
+    public const int PreviewLongSide = 640;
+    /// <summary>미리보기 갱신 간격(ms). 투사 경로의 GPU 시간을 뺏지 않도록 드물게 읽는다.</summary>
+    public const int PreviewIntervalMilliseconds = 100;
+    /// <summary>GPU 가 미리보기를 다 그렸는지 다시 확인하는 간격(ms).</summary>
+    public const int PreviewPollMilliseconds = 5;
+
     // ---- 출력 창 ----------------------------------------------------------
     public const int WindowedOutputWidth = 1280;
     public const int WindowedOutputHeight = 720;
 
     // ---- 실행 취소 --------------------------------------------------------
     public const int UndoStackDepth = 64;
+    /// <summary>같은 조작이 이 간격(ms) 안에 이어지면 실행 취소 한 번으로 묶는다.</summary>
+    public const int UndoCoalesceMilliseconds = 1000;
 
     // ---- 프리셋 -----------------------------------------------------------
-    public const int PresetSchemaVersion = 1;
+    /// <summary>2: 내용 배치 · 화면 배치 · 표면 모양, 행과 열이 다른 격자와 보간 방식. 1 은 그대로 읽는다.</summary>
+    public const int PresetSchemaVersion = 2;
     public const string PresetFileExtension = ".json";
     public const string LastSessionFileName = "last-session.json";
     public const string AppSettingsFileName = "app-settings.json";

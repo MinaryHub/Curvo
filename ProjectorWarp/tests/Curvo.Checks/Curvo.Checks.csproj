@@ -28,6 +28,8 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="WarpChecks.cs" />
+    <Compile Include="WarpPixelChecks.cs" />
     <Compile Include="..\..\src\AppConfig.cs" />
     <Compile Include="..\..\src\Geometry\*.cs" />
     <Compile Include="..\..\src\Interop\*.cs" />
@@ -42,6 +44,7 @@
     <Compile Include="..\..\src\Rendering\ProjectionEngine.cs" />
     <Compile Include="..\..\src\Rendering\ShaderLoader.cs" />
     <Compile Include="..\..\src\Rendering\WarpRenderer.cs" />
+    <Compile Include="..\..\src\UI\WarpEditSession.cs" />
     <EmbeddedResource Include="..\..\src\Rendering\Shaders\warp.hlsl"
                       LogicalName="Curvo.src.Rendering.Shaders.warp.hlsl" />
     <EmbeddedResource Include="..\..\src\Rendering\Shaders\overlay.hlsl"

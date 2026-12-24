@@ -14,17 +14,25 @@ namespace Curvo.Rendering;
 internal struct WarpConstants
 {
     public Vector4 ColorParams;
+    public Vector4 ColorParams2;
+    public Vector4 ColorGain;
     public Vector4 EdgeBlendWidth;
     public Vector4 EdgeBlendParams;
     public Vector4 PatternParams;
     public Vector4 SourceParams;
+    public Vector4 SourceTexel;
+    public Vector4 PictureRowU;
+    public Vector4 PictureRowV;
+    public Vector4 CropRect;
+    public Vector4 RepeatParams;
 
-    public const int SizeInBytes = 80;
+    public const int SizeInBytes = 16 * 12;
 }
 
 /// <summary>
-/// 캡처 텍스처를 워핑 메시에 그려 출력 창 스왑체인으로 내보낸다.
-/// 모든 처리는 GPU 에서 이뤄지며 CPU 로 픽셀을 내리지 않는다.
+/// 소스 텍스처를 워핑 메시에 그려 출력 창 스왑체인으로 내보낸다.
+/// 투사 경로는 GPU 에서 끝나며 CPU 로 픽셀을 내리지 않는다. 예외는 컨트롤 패널에 보여 줄
+/// 작은 미리보기뿐이고, 그것도 GPU 가 다 그린 뒤에만 읽어 렌더 스레드를 세우지 않는다.
 /// </summary>
 internal sealed class WarpRenderer : IDisposable
 {
@@ -71,9 +79,22 @@ internal sealed class WarpRenderer : IDisposable
     private int _indexCount;
     private WarpVertex[] _meshVertices = Array.Empty<WarpVertex>();
     private bool _meshDirty = true;
+    private float _meshAspect;
+    private WarpSettings? _meshSettings;
+
+    /// <summary>비교 보기([Compare])에서 쓰는, 아무 변형도 없는 설정.</summary>
+    private static readonly WarpSettings Untouched = new() { BezierEnabled = false };
+
+    private ID3D11Texture2D? _previewTarget;
+    private ID3D11RenderTargetView? _previewView;
+    private ID3D11Texture2D? _previewStaging;
+    private int _previewWidth;
+    private int _previewHeight;
 
     private ID3D11ShaderResourceView? _currentSourceView;
     private Vector2 _sourceUvScale = Vector2.One;
+    private Vector2 _sourceTexel;
+    private float _sourceAspect = 1.0f;
     private bool _disposed;
 
     public WarpRenderer(GraphicsDevice graphics)
@@ -96,8 +117,8 @@ internal sealed class WarpRenderer : IDisposable
         _warpPixelShader = device.CreatePixelShader(warpPixelCode.Span);
         _warpInputLayout = device.CreateInputLayout(new[]
         {
-            new InputElementDescription("POSITION", 0, Format.R32G32_Float, 0, 0),
-            new InputElementDescription("TEXCOORD", 0, Format.R32G32B32_Float, 8, 0),
+            new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0),
+            new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 12, 0),
         }, warpVertexCode.Span);
 
         ReadOnlyMemory<byte> overlayVertexCode = ShaderLoader.CompileVertexShader(OverlayShaderFile, VertexEntryPoint);
@@ -140,7 +161,12 @@ internal sealed class WarpRenderer : IDisposable
         float scaleY = description.Height > 0 ? contentSize.Height / (float)description.Height : 1.0f;
 
         _currentSourceView = view;
-        _sourceUvScale = new Vector2(scaleX, scaleY);
+        // 캡처 창이 막 커지면 콘텐츠가 텍스처보다 클 수 있다. 텍스처 밖을 가리키지 않게 자른다.
+        _sourceUvScale = new Vector2(MathF.Min(scaleX, 1.0f), MathF.Min(scaleY, 1.0f));
+        _sourceTexel = new Vector2(0.5f / Math.Max(1u, description.Width), 0.5f / Math.Max(1u, description.Height));
+        _sourceAspect = contentSize.Width > 0 && contentSize.Height > 0
+            ? contentSize.Width / (float)contentSize.Height
+            : 1.0f;
     }
 
     public void ClearSource()
@@ -170,27 +196,30 @@ internal sealed class WarpRenderer : IDisposable
         if (renderTarget is null || window.Width <= 0 || window.Height <= 0) return;
 
         ID3D11DeviceContext context = _graphics.Context;
-        context.OMSetRenderTargets(renderTarget);
-        context.RSSetViewport(0, 0, window.Width, window.Height);
-        context.ClearRenderTargetView(renderTarget, ClearColor);
+        DrawScene(context, renderTarget, window.Width, window.Height, window.Width / (float)window.Height, settings, overlay);
 
-        DrawWarpedSource(context, settings, window);
-
-        if (overlay.EditMode)
+        // 비교 보기에서는 핸들이 가리킬 곡면이 없으므로 그리지 않는다.
+        if (overlay.EditMode && !overlay.Compare)
             DrawOverlay(context, settings, overlay, window);
 
         RenderCount++;
     }
 
-    private void DrawWarpedSource(ID3D11DeviceContext context, WarpSettings settings, OutputWindow window)
+    private void DrawScene(ID3D11DeviceContext context, ID3D11RenderTargetView target, int width, int height,
+        float aspect, WarpSettings settings, OverlayState overlay)
     {
+        context.OMSetRenderTargets(target);
+        context.RSSetViewport(0, 0, width, height);
+        context.ClearRenderTargetView(target, ClearColor);
+
         // 소스가 없어도 풀필드 테스트 패턴은 그려야 정렬 작업이 가능하다.
         if (_currentSourceView is null && CurrentPattern == TestPattern.None) return;
 
-        EnsureMesh(settings);
+        WarpSettings geometry = overlay.Compare ? Untouched : settings;
+        EnsureMesh(geometry, aspect);
         if (_warpVertexBuffer is null || _warpIndexBuffer is null) return;
 
-        UpdateConstants(context, settings, window);
+        UpdateConstants(context, settings, overlay.Compare ? PictureFraming.Default : settings.Picture, aspect);
 
         context.IASetInputLayout(_warpInputLayout);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
@@ -209,19 +238,97 @@ internal sealed class WarpRenderer : IDisposable
         context.PSSetShaderResource(0, null!);
     }
 
+    // ---- 컨트롤 패널 미리보기 ----------------------------------------------
+
+    /// <summary>
+    /// 출력과 같은 그림(핸들 제외)을 작은 텍스처에 그리고 CPU 로 복사하도록 GPU 에 맡긴다.
+    /// 결과는 나중에 <see cref="TryReadPreview"/> 로 받는다. 호출자는 렌더 락을 잡고 있어야 한다.
+    /// </summary>
+    public void BeginPreview(float aspect, WarpSettings settings, OverlayState overlay)
+    {
+        int width = aspect >= 1.0f ? AppConfig.PreviewLongSide : (int)MathF.Round(AppConfig.PreviewLongSide * aspect);
+        int height = aspect >= 1.0f ? (int)MathF.Round(AppConfig.PreviewLongSide / aspect) : AppConfig.PreviewLongSide;
+        EnsurePreviewTargets(Math.Max(1, width), Math.Max(1, height));
+
+        ID3D11DeviceContext context = _graphics.Context;
+        DrawScene(context, _previewView!, _previewWidth, _previewHeight, aspect, settings, overlay);
+        context.CopyResource(_previewStaging!, _previewTarget!);
+        // Present 가 뒤따르지 않으므로 직접 밀어 넣어야 GPU 가 바로 시작한다.
+        context.Flush();
+    }
+
+    /// <summary>GPU 가 미리보기를 다 그렸으면 BGRA 픽셀을 buffer 에 옮긴다. 아직이면 기다리지 않고 false.</summary>
+    public bool TryReadPreview(ref byte[] buffer, out int width, out int height)
+    {
+        (width, height) = (_previewWidth, _previewHeight);
+        if (_previewStaging is null) return false;
+
+        ID3D11DeviceContext context = _graphics.Context;
+        if (context.Map(_previewStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait,
+                out MappedSubresource mapped).Failure)
+            return false;
+        try
+        {
+            int rowBytes = width * 4;
+            if (buffer.Length != rowBytes * height) buffer = new byte[rowBytes * height];
+            for (int row = 0; row < height; row++)
+                Marshal.Copy(mapped.DataPointer + (nint)(row * mapped.RowPitch), buffer, row * rowBytes, rowBytes);
+        }
+        finally
+        {
+            context.Unmap(_previewStaging, 0);
+        }
+        return true;
+    }
+
+    private void EnsurePreviewTargets(int width, int height)
+    {
+        if (_previewTarget is not null && _previewWidth == width && _previewHeight == height) return;
+
+        DisposePreviewTargets();
+        var description = new Texture2DDescription
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget,
+        };
+        _previewTarget = _graphics.Device.CreateTexture2D(description);
+        _previewView = _graphics.Device.CreateRenderTargetView(_previewTarget);
+
+        description.Usage = ResourceUsage.Staging;
+        description.BindFlags = BindFlags.None;
+        description.CPUAccessFlags = CpuAccessFlags.Read;
+        _previewStaging = _graphics.Device.CreateTexture2D(description);
+        (_previewWidth, _previewHeight) = (width, height);
+    }
+
+    private void DisposePreviewTargets()
+    {
+        _previewView?.Dispose();
+        _previewTarget?.Dispose();
+        _previewStaging?.Dispose();
+        _previewView = null;
+        _previewTarget = null;
+        _previewStaging = null;
+    }
+
     private void DrawOverlay(ID3D11DeviceContext context, WarpSettings settings, OverlayState overlay, OutputWindow window)
     {
         _overlayBuilder.Begin(window.Width, window.Height);
-        BuildOverlayGeometry(settings, overlay);
+        BuildOverlayGeometry(settings, overlay, window.Width / (float)window.Height);
         DrawOverlayBuffer(context, _alphaBlend);
     }
 
-    private void BuildOverlayGeometry(WarpSettings settings, OverlayState overlay)
+    private void BuildOverlayGeometry(WarpSettings settings, OverlayState overlay, float aspect)
     {
         float lineWidth = AppConfig.OverlayLineWidthPixels;
-        // 호모그래피는 8x8 가우스 소거로 만들어진다. 점마다 다시 만들면
-        // 6x6 격자에서 프레임당 150회를 넘으므로 한 번만 만들어 재사용한다.
-        Homography homography = settings.BuildHomography();
+        // 호모그래피는 8x8 가우스 소거로 만들어지므로 점마다 다시 만들지 않고 한 번만 만들어 재사용한다.
+        var mapping = new WarpMapping(settings, aspect);
 
         if (overlay.ShowReferenceGrid)
         {
@@ -242,11 +349,11 @@ internal sealed class WarpRenderer : IDisposable
 
         if (settings.CornerPinEnabled)
         {
-            // 코너 핸들은 출력 좌표 그 자체이므로 변환하지 않는다.
-            for (int i = 0; i < settings.CornerPoints.Length; i++)
+            Vector2[] corners = settings.CornerPoints;
+            for (int i = 0; i < corners.Length; i++)
             {
-                Vector2 current = settings.CornerPoints[i];
-                Vector2 next = settings.CornerPoints[(i + 1) % settings.CornerPoints.Length];
+                Vector2 current = mapping.CornerToOutput(corners[i]);
+                Vector2 next = mapping.CornerToOutput(corners[(i + 1) % corners.Length]);
                 _overlayBuilder.AddLine(current, next, CornerHandleColor, lineWidth);
                 _overlayBuilder.AddHandle(current,
                     overlay.SelectedCorner == i ? SelectedHandleColor : CornerHandleColor,
@@ -254,41 +361,37 @@ internal sealed class WarpRenderer : IDisposable
             }
         }
 
-        if (!settings.BezierEnabled || !overlay.ShowControlGrid) return;
-
-        ControlPointGrid grid = settings.Grid;
-        int size = grid.GridSize;
-
-        bool cornerPin = settings.CornerPinEnabled;
-
-        for (int row = 0; row < size; row++)
+        if (settings.BezierEnabled && overlay.ShowControlGrid)
         {
-            for (int column = 0; column < size - 1; column++)
-                _overlayBuilder.AddLine(ToOutput(homography, cornerPin, grid.Get(column, row)),
-                    ToOutput(homography, cornerPin, grid.Get(column + 1, row)), ControlGridColor, lineWidth);
-        }
-        for (int column = 0; column < size; column++)
-        {
-            for (int row = 0; row < size - 1; row++)
-                _overlayBuilder.AddLine(ToOutput(homography, cornerPin, grid.Get(column, row)),
-                    ToOutput(homography, cornerPin, grid.Get(column, row + 1)), ControlGridColor, lineWidth);
+            ControlPointGrid grid = settings.Grid;
+            var handles = new Vector2[grid.Count];
+            for (int i = 0; i < handles.Length; i++) handles[i] = mapping.ControlPointToOutput(i);
+
+            for (int i = 0; i < handles.Length; i++)
+            {
+                if ((i + 1) % grid.Columns != 0)
+                    _overlayBuilder.AddLine(handles[i], handles[i + 1], ControlGridColor, lineWidth);
+                if (i + grid.Columns < handles.Length)
+                    _overlayBuilder.AddLine(handles[i], handles[i + grid.Columns], ControlGridColor, lineWidth);
+            }
+
+            IReadOnlySet<int> selection = overlay.SelectedControlPoints;
+            for (int i = 0; i < handles.Length; i++)
+            {
+                _overlayBuilder.AddHandle(handles[i],
+                    selection.Contains(i) ? SelectedHandleColor : HandleColor, AppConfig.HandleRadiusPixels);
+            }
         }
 
-        for (int i = 0; i < grid.Count; i++)
+        if (overlay.Marquee is { } marquee)
         {
-            _overlayBuilder.AddHandle(ToOutput(homography, cornerPin, grid[i]),
-                overlay.SelectedControlPoint == i ? SelectedHandleColor : HandleColor,
-                AppConfig.HandleRadiusPixels);
+            Vector2 topRight = new(marquee.Maximum.X, marquee.Minimum.Y);
+            Vector2 bottomLeft = new(marquee.Minimum.X, marquee.Maximum.Y);
+            _overlayBuilder.AddLine(marquee.Minimum, topRight, SelectedHandleColor, lineWidth);
+            _overlayBuilder.AddLine(topRight, marquee.Maximum, SelectedHandleColor, lineWidth);
+            _overlayBuilder.AddLine(marquee.Maximum, bottomLeft, SelectedHandleColor, lineWidth);
+            _overlayBuilder.AddLine(bottomLeft, marquee.Minimum, SelectedHandleColor, lineWidth);
         }
-    }
-
-    /// <summary>제어점(워핑 공간)을 실제 출력 좌표로 변환한다. 코너 핀이 켜져 있으면 함께 적용한다.</summary>
-    private static Vector2 ToOutput(in Homography homography, bool cornerPinEnabled, Vector2 point)
-    {
-        if (!cornerPinEnabled) return point;
-        Vector3 projected = homography.TransformHomogeneous(point);
-        float w = MathF.Abs(projected.Z) < 1e-6f ? 1e-6f : projected.Z;
-        return new Vector2(projected.X / w, projected.Y / w);
     }
 
     private void DrawOverlayBuffer(ID3D11DeviceContext context, ID3D11BlendState blendState)
@@ -333,8 +436,16 @@ internal sealed class WarpRenderer : IDisposable
             BindFlags.VertexBuffer, ResourceUsage.Dynamic, CpuAccessFlags.Write));
     }
 
-    private void EnsureMesh(WarpSettings settings)
+    private void EnsureMesh(WarpSettings settings, float aspect)
     {
+        // 회전 · 원형 모양은 화면비에 따라 달라지므로 출력 크기가 바뀌면 다시 만든다.
+        if (aspect != _meshAspect || !ReferenceEquals(settings, _meshSettings))
+        {
+            _meshAspect = aspect;
+            _meshSettings = settings;
+            _meshDirty = true;
+        }
+
         int tessellation = settings.Tessellation;
         if (tessellation != _meshTessellation)
         {
@@ -357,7 +468,7 @@ internal sealed class WarpRenderer : IDisposable
 
         if (!_meshDirty || _warpVertexBuffer is null) return;
 
-        MeshBuilder.BuildVertices(settings, _meshVertices);
+        MeshBuilder.BuildVertices(settings, aspect, _meshVertices);
 
         ID3D11DeviceContext context = _graphics.Context;
         MappedSubresource mapped = context.Map(_warpVertexBuffer, 0, MapMode.WriteDiscard, Vortice.Direct3D11.MapFlags.None);
@@ -370,20 +481,32 @@ internal sealed class WarpRenderer : IDisposable
         _meshDirty = false;
     }
 
-    private void UpdateConstants(ID3D11DeviceContext context, WarpSettings settings, OutputWindow window)
+    private void UpdateConstants(
+        ID3D11DeviceContext context, WarpSettings settings, PictureFraming picture, float aspect)
     {
-        float aspect = window.Height > 0 ? window.Width / (float)window.Height : 1.0f;
+        // [화면 배치]에서 가로·세로를 따로 줄였으면 [맞춤]은 그 결과 모양에 대해 비율을 지켜야 한다.
+        ScreenPlacement placement = settings.Placement;
+        PictureSampling sampling = picture.BuildSampling(_sourceAspect, aspect * placement.ScaleX / placement.ScaleY);
+        (float hueSin, float hueCos) = MathF.SinCos(settings.Hue * MathF.PI / 180.0f);
 
         var constants = new WarpConstants
         {
             ColorParams = new Vector4(settings.Brightness, settings.Contrast, settings.Gamma,
                 settings.ColorEnabled ? 1.0f : 0.0f),
+            ColorParams2 = new Vector4(settings.Saturation, hueCos, hueSin, 0),
+            ColorGain = new Vector4(settings.RedGain, settings.GreenGain, settings.BlueGain, 0),
             EdgeBlendWidth = new Vector4(settings.EdgeBlendLeft, settings.EdgeBlendRight,
                 settings.EdgeBlendTop, settings.EdgeBlendBottom),
             EdgeBlendParams = new Vector4(settings.EdgeBlendGamma, settings.EdgeBlendEnabled ? 1.0f : 0.0f, 0, 0),
             PatternParams = new Vector4((float)CurrentPattern, AppConfig.TestPatternGridDivisions,
                 AppConfig.TestPatternCheckerDivisions, AppConfig.TestPatternRingCount),
-            SourceParams = new Vector4(_sourceUvScale.X, _sourceUvScale.Y, aspect, 0),
+            SourceParams = new Vector4(_sourceUvScale.X, _sourceUvScale.Y, aspect, sampling.TileAspect),
+            SourceTexel = new Vector4(_sourceTexel, 0, 0),
+            PictureRowU = new Vector4(sampling.RowU, sampling.LetterboxU ? 1.0f : 0.0f),
+            PictureRowV = new Vector4(sampling.RowV, sampling.LetterboxV ? 1.0f : 0.0f),
+            CropRect = sampling.CropRect,
+            RepeatParams = new Vector4(picture.RepeatX, picture.RepeatY,
+                picture.MirrorRepeats ? 1.0f : 0.0f, picture.Kaleidoscope),
         };
 
         MappedSubresource mapped = context.Map(_constantBuffer, 0, MapMode.WriteDiscard, Vortice.Direct3D11.MapFlags.None);
@@ -406,6 +529,7 @@ internal sealed class WarpRenderer : IDisposable
         _disposed = true;
 
         ClearSourceViews();
+        DisposePreviewTargets();
         _warpVertexBuffer?.Dispose();
         _warpIndexBuffer?.Dispose();
         _overlayVertexBuffer?.Dispose();
