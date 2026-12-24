@@ -1,0 +1,82 @@
+name: Temporary Windows check
+on:
+  push:
+    branches: ['claude/busy-turing-v99bh0']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ProjectorWarp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Make samples
+        run: |
+          New-Item -ItemType Directory -Force C:\s\slides | Out-Null
+          Add-Type -AssemblyName System.Drawing
+          1..3 | % {
+            $b = New-Object System.Drawing.Bitmap 1280,720
+            $g = [System.Drawing.Graphics]::FromImage($b)
+            $g.Clear([System.Drawing.Color]::FromArgb(255, 60 * $_, 120, 220 - 50 * $_))
+            $g.DrawString("Slide $_", (New-Object System.Drawing.Font 'Arial',120), [System.Drawing.Brushes]::White, 200, 230)
+            $g.Dispose(); $b.Save("C:\s\slides\slide-$_.png"); $b.Dispose()
+          }
+          Set-Content C:\s\p.html '<h1>Page one</h1><p style="page-break-before:always">Page two</p>'
+          $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+          if (Test-Path $edge) { Start-Process $edge '--headless --disable-gpu --print-to-pdf=C:\s\slides\doc.pdf file:///C:/s/p.html' -Wait }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac C:\s\clip.mp4
+          Get-ChildItem C:\s -Recurse | Select-Object FullName, Length
+      - name: Checks
+        continue-on-error: true
+        run: |
+          dotnet run -c Release --project tests\Curvo.Checks -- C:\s\clip.mp4 C:\s\slides 2>&1 | Tee-Object C:\s\checks.txt
+          $lines = Get-Content C:\s\checks.txt
+          $pass = ($lines | ? { $_ -like 'PASS*' }).Count
+          Write-Host "::notice title=checks::PASS $pass"
+          $lines | ? { $_ -match '^(FAIL|SKIP)' -or $_ -match 'Exception' } | Select-Object -First 8 | % { Write-Host "::warning title=checks::$_" }
+      - name: Run the published app
+        if: always()
+        run: |
+          dotnet publish Curvo.csproj -c Release -o publish
+          New-Item -ItemType Directory -Force C:\s\shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $b = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+            $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $r.Size)
+            $b.Save("C:\s\shots\$name.png"); $g.Dispose(); $b.Dispose()
+          }
+          $p = Start-Process publish\Curvo.exe -PassThru; Start-Sleep 8; Shot panel
+          $alive = -not $p.HasExited
+          $p.CloseMainWindow() | Out-Null; $closed = $p.WaitForExit(15000)
+          $code = if ($closed) { $p.ExitCode } else { 'still running' }
+          Write-Host "::notice title=app::alive=$alive closed=$closed exit=$code title=$((Get-Item publish\Curvo.exe).VersionInfo.ProductVersion)"
+          $dir = "$env:APPDATA\Curvo"
+          Get-ChildItem $dir | Select-Object Name, Length
+          $s = Get-Content "$dir\last-session.json" -Raw | ConvertFrom-Json
+          $s.media.kind = 'video'
+          $s.media | Add-Member -Force NoteProperty path 'C:\s\clip.mp4'
+          $s.shapes = @(@{ type = 'curvedWall'; enabled = $true; params = @{ curvature = 0.5 } })
+          $s | ConvertTo-Json -Depth 9 | Set-Content "$dir\last-session.json"
+          @{ autoStartProjection = $true; autoStartRetrySeconds = 30; checkForUpdatesOnStartup = $false } | ConvertTo-Json | Set-Content "$dir\app-settings.json"
+          $p = Start-Process publish\Curvo.exe -PassThru; Start-Sleep 10; Shot live
+          [System.Windows.Forms.Cursor]::Position = '300,300'
+          Write-Host "::notice title=live::alive=$(-not $p.HasExited)"
+          $p.CloseMainWindow() | Out-Null
+          if (-not $p.WaitForExit(15000)) { $p.Kill() }
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue | ? { $_.Message -match 'Curvo' } | Select-Object -First 2 | % { Write-Host "::error title=crash::$($_.Message -replace '\r?\n',' ')" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-check
+          path: |
+            C:\s\shots
+            C:\s\checks.txt
