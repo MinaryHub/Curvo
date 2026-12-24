@@ -809,6 +809,8 @@ public partial class MainWindow : Window
         {
             // 이미지 여러 장을 그대로 슬라이드로 사용한다.
             _slidePaths = SlideImporter.ImportImages(dialog.FileNames);
+            // 대화상자는 마지막에 고른 파일을 맨 앞에 준다. 화면에 표시하는 이름은 실제 첫 장이어야 한다.
+            if (_slidePaths.Count > 0) primary = _slidePaths[0];
         }
         else
         {
