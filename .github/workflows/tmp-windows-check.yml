@@ -63,7 +63,7 @@ jobs:
           }
           $dir = "$env:APPDATA\Curvo"
           function Session($name) { New-Item -ItemType Directory -Force $dir | Out-Null; Copy-Item "C:\s\art\$name.json" "$dir\last-session.json" -Force }
-          function Auto($on) { @{ autoStartProjection = $on; autoStartRetrySeconds = 60; checkForUpdatesOnStartup = $true } | ConvertTo-Json | Set-Content "$dir\app-settings.json" }
+          function Auto($on) { New-Item -ItemType Directory -Force $dir | Out-Null; @{ autoStartProjection = $on; autoStartRetrySeconds = 60; checkForUpdatesOnStartup = $true } | ConvertTo-Json | Set-Content "$dir\app-settings.json" }
           try {
             Auto $true
             Session 'edit'; Open; Start-Sleep 5; Note 'auto-start' (Texts 'LIVE|Auto-start'); Tab 'Warp'; Toggle 'Edit mode (F1)'; Shot 'edit'; Close
