@@ -3,78 +3,8 @@ on:
   push:
     branches: ['claude/busy-turing-v99bh0']
 permissions:
-  contents: read
+  contents: write
 jobs:
-  new:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: ProjectorWarp
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - name: Make samples
-        run: |
-          New-Item -ItemType Directory -Force C:\s\slides | Out-Null
-          Add-Type -AssemblyName System.Drawing
-          1..3 | % {
-            $b = New-Object System.Drawing.Bitmap 1280,720
-            $g = [System.Drawing.Graphics]::FromImage($b)
-            $g.Clear([System.Drawing.Color]::FromArgb(255, 60 * $_, 120, 220 - 50 * $_))
-            $g.DrawString("Slide $_", (New-Object System.Drawing.Font 'Arial',120), [System.Drawing.Brushes]::White, 200, 230)
-            $g.Dispose(); $b.Save("C:\s\slides\slide-$_.png"); $b.Dispose()
-          }
-          Set-Content C:\s\p.html '<h1>One</h1><h1 style="page-break-before:always">Two</h1><h1 style="page-break-before:always">Three</h1>'
-          Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" '--headless --disable-gpu --print-to-pdf=C:\s\slides\testdeck.pdf file:///C:/s/p.html' -Wait
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac C:\s\clip.mp4
-      - name: Checks
-        run: |
-          dotnet run -c Release --project tests\Curvo.Checks -- C:\s\clip.mp4 C:\s\slides 2>&1 | Out-File C:\s\checks.txt
-          $lines = Get-Content C:\s\checks.txt
-          Write-Host "::notice title=checks::PASS $(($lines | ? { $_ -like 'PASS*' }).Count); $(($lines | ? { $_ -match 'video|pdf|capture|slide' }) -join ' | ')"
-          $lines | ? { $_ -match '^FAIL' -or $_ -match 'Exception' } | Select-Object -First 8 | % { Write-Host "::warning title=checks::$_" }
-          exit 0
-  previous:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: ProjectorWarp
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: v1.4.1
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - name: Make samples
-        run: |
-          New-Item -ItemType Directory -Force C:\s\slides | Out-Null
-          Add-Type -AssemblyName System.Drawing
-          1..3 | % {
-            $b = New-Object System.Drawing.Bitmap 1280,720
-            $g = [System.Drawing.Graphics]::FromImage($b)
-            $g.Clear([System.Drawing.Color]::FromArgb(255, 60 * $_, 120, 220 - 50 * $_))
-            $g.DrawString("Slide $_", (New-Object System.Drawing.Font 'Arial',120), [System.Drawing.Brushes]::White, 200, 230)
-            $g.Dispose(); $b.Save("C:\s\slides\slide-$_.png"); $b.Dispose()
-          }
-          Set-Content C:\s\p.html '<h1>One</h1><h1 style="page-break-before:always">Two</h1><h1 style="page-break-before:always">Three</h1>'
-          Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" '--headless --disable-gpu --print-to-pdf=C:\s\slides\testdeck.pdf file:///C:/s/p.html' -Wait
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac C:\s\clip.mp4
-      - name: Checks
-        run: |
-          dotnet run -c Release --project tests\Curvo.Checks -- C:\s\clip.mp4 C:\s\slides 2>&1 | Out-File C:\s\checks.txt
-          $lines = Get-Content C:\s\checks.txt
-          Write-Host "::notice title=checks::PASS $(($lines | ? { $_ -like 'PASS*' }).Count); $(($lines | ? { $_ -match 'video|pdf|capture|slide' }) -join ' | ')"
-          $lines | ? { $_ -match '^FAIL' -or $_ -match 'Exception' } | Select-Object -First 8 | % { Write-Host "::warning title=checks::$_" }
-          exit 0
   app:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -87,60 +17,78 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Make samples
+      - name: Samples
         run: |
-          New-Item -ItemType Directory -Force C:\s\slides | Out-Null
-          Add-Type -AssemblyName System.Drawing
-          1..3 | % {
-            $b = New-Object System.Drawing.Bitmap 1280,720
-            $g = [System.Drawing.Graphics]::FromImage($b)
-            $g.Clear([System.Drawing.Color]::FromArgb(255, 60 * $_, 120, 220 - 50 * $_))
-            $g.DrawString("Slide $_", (New-Object System.Drawing.Font 'Arial',120), [System.Drawing.Brushes]::White, 200, 230)
-            $g.Dispose(); $b.Save("C:\s\slides\slide-$_.png"); $b.Dispose()
-          }
-          Set-Content C:\s\p.html '<h1>One</h1><h1 style="page-break-before:always">Two</h1><h1 style="page-break-before:always">Three</h1>'
-          Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" '--headless --disable-gpu --print-to-pdf=C:\s\slides\testdeck.pdf file:///C:/s/p.html' -Wait
+          New-Item -ItemType Directory -Force C:\s\art, C:\s\out | Out-Null
+          Copy-Item ..\tmp-shots\* C:\s\art
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 2 }
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -t 12 -c:v libx264 -pix_fmt yuv420p -c:a aac C:\s\clip.mp4
-      - name: Drive the published app
+          dotnet publish Curvo.csproj -c Release -o publish | Select-Object -Last 1
+      - name: Drive the app
         run: |
-          dotnet publish Curvo.csproj -c Release -o publish | Out-Null
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "::warning title=resolution::$($_.Exception.Message)" }
+          Start-Sleep 2
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-          $A = [System.Windows.Automation.AutomationElement]; $T = [System.Windows.Automation.TreeScope]
-          function Find($name) {
-            $c = New-Object System.Windows.Automation.PropertyCondition $A::NameProperty, $name
-            for ($i = 0; $i -lt 20; $i++) { $e = $script:w.FindFirst($T::Descendants, $c); if ($e) { return $e }; Start-Sleep -Milliseconds 250 }
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class N {
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+            [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int s);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+          }
+          '@
+          $AE = [System.Windows.Automation.AutomationElement]; $CT = [System.Windows.Automation.ControlType]
+          $Children = [System.Windows.Automation.TreeScope]::Children; $Descendants = [System.Windows.Automation.TreeScope]::Descendants
+          function Cond($property, $value) { New-Object System.Windows.Automation.PropertyCondition $property, $value }
+          function Find($type, $name) {
+            $both = New-Object System.Windows.Automation.AndCondition (Cond $AE::NameProperty $name), (Cond $AE::ControlTypeProperty $type)
+            for ($i = 0; $i -lt 20; $i++) { $e = $script:win.FindFirst($Descendants, $both); if ($e) { return $e }; Start-Sleep -Milliseconds 250 }
             throw "not found: $name"
           }
-          function Click($name) { (Find $name).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 500 }
-          function Tab($name) { (Find $name).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep -Milliseconds 500 }
+          function Click($name) { (Find $CT::Button $name).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 600 }
+          function Toggle($name) { (Find $CT::Button $name).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); Start-Sleep -Milliseconds 600 }
+          function Tab($name) { (Find $CT::TabItem $name).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep -Milliseconds 600 }
           function Open() {
             $script:p = Start-Process publish\Curvo.exe -PassThru; Start-Sleep 7
-            $c = New-Object System.Windows.Automation.PropertyCondition $A::ProcessIdProperty, $script:p.Id
-            $script:w = $A::RootElement.FindAll($T::Children, $c) | ? { $_.Current.Name -like 'Curvo 1*' } | Select-Object -First 1
+            $script:win = $AE::RootElement.FindAll($Children, (Cond $AE::ProcessIdProperty $script:p.Id)) | ? { $_.Current.Name -like 'Curvo 1*' } | Select-Object -First 1
           }
-          function Texts() { $c = New-Object System.Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([System.Windows.Automation.ControlType]::Text); $script:w.FindAll($T::Descendants, $c) | % { $_.Current.Name } }
+          function Close() { $script:p.CloseMainWindow() | Out-Null; $done = $script:p.WaitForExit(15000); if (-not $done) { $script:p.Kill() }; "closed=$done code=$($script:p.ExitCode)" }
+          function Texts($pattern) { ($script:win.FindAll($Descendants, (Cond $AE::ControlTypeProperty $CT::Text)) | % { $_.Current.Name } | ? { $_ -match $pattern }) -join ' | ' }
           function Note($title, $text) { Write-Host "::notice title=$title::$text" }
+          function Shot($name) {
+            $h = [IntPtr]$script:win.Current.NativeWindowHandle
+            [N]::SetWindowPos($h, [IntPtr]::new(-1), 200, 100, 0, 0, 0x41) | Out-Null; [N]::SetForegroundWindow($h) | Out-Null; Start-Sleep 2
+            $r = New-Object N+R; [N]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) | Out-Null
+            $b = New-Object System.Drawing.Bitmap ($r.Rt - $r.L), ($r.B - $r.T); $g = [System.Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size); $b.Save("C:\s\out\$name.png"); $g.Dispose()
+          }
           $dir = "$env:APPDATA\Curvo"
+          function Session($name) { New-Item -ItemType Directory -Force $dir | Out-Null; Copy-Item "C:\s\art\$name.json" "$dir\last-session.json" -Force }
+          function Auto($on) { @{ autoStartProjection = $on; autoStartRetrySeconds = 60; checkForUpdatesOnStartup = $false } | ConvertTo-Json | Set-Content "$dir\app-settings.json" }
           try {
             Open
-            Tab 'Window'; Note 'window tab' "enabled=$((Find 'Window').Current.IsEnabled)"
-            Tab 'Warp'; Click 'Curved wall'; Click 'Twist'; Click 'Undo'
-            Tab 'Picture'; Click 'Turn right'
-            foreach ($t in 'Position','Colour','Setup','Source') { Tab $t }
-            $p.CloseMainWindow() | Out-Null; $closed = $p.WaitForExit(15000)
-            $s = Get-Content "$dir\last-session.json" -Raw | ConvertFrom-Json
-            Note 'panel' "closed=$closed exit=$($p.ExitCode) shapes=$(($s.shapes | % type) -join ',') rotation=$($s.picture.rotation)"
+            Tab 'Window'; Shot 'x-window'; Tab 'Built-in playback'
+            Tab 'Warp'; Click 'Curved wall'; Click 'Twist'; Click 'Undo'; Tab 'Picture'; Click 'Turn right'
+            'Position','Colour','Setup','Source' | % { Tab $_ }
+            $closed = Close; $s = Get-Content "$dir\last-session.json" -Raw | ConvertFrom-Json
+            Note 'edit' "$closed shapes=$(($s.shapes | % type) -join ',') rotation=$($s.picture.rotation)"
             $s.media.kind = 'video'; $s.media | Add-Member -Force NoteProperty path 'C:\s\clip.mp4'
             $s | ConvertTo-Json -Depth 9 | Set-Content "$dir\last-session.json"
-            Open; Click 'Start output'; Start-Sleep 5
-            Note 'live' "alive=$(-not $p.HasExited) texts=$((Texts | ? { $_ -match 'LIVE|Playing|/ 0:|error|Could' }) -join ' | ')"
-            $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $wins = $A::RootElement.FindAll($T::Children, (New-Object System.Windows.Automation.PropertyCondition $A::ProcessIdProperty, $p.Id)) | % { "$($_.Current.Name) $($_.Current.BoundingRectangle)" }
-            Note 'windows' "screen=$($r.Width)x$($r.Height) $($wins -join ' | ')"
-            Click 'Pause'; Start-Sleep 1; Note 'paused' ((Texts | ? { $_ -match '/ 0:' }) -join ' ')
-            Click 'Stop output'; Note 'stopped' ((Texts | ? { $_ -match '^(LIVE|OFF)$' }) -join ' ')
-            $p.CloseMainWindow() | Out-Null; Note 'exit' "closed=$($p.WaitForExit(15000)) code=$($p.ExitCode)"
+            Open; Click 'Start output'; Start-Sleep 5; Note 'video' (Texts 'LIVE|Playing|/ 0:|rror|Could'); Shot 'x-video'
+            Click 'Pause'; $a = Texts '/ 0:'; Start-Sleep 1; Note 'paused' "$a -> $(Texts '/ 0:')"
+            Click 'Stop output'; Note 'stopped' (Texts '^(LIVE|OFF)$'); Note 'exit' (Close)
+            Auto $true
+            Session 'edit'; Open; Start-Sleep 5; Note 'auto-start' (Texts 'LIVE|Auto-start'); Tab 'Warp'; Toggle 'Edit mode (F1)'; Shot 'edit'; Close
+            Session 'shapes'; Open; Start-Sleep 5; Tab 'Warp'; Shot 'shapes'; Close
+            Session 'play'; Open; Start-Sleep 5; Shot 'play'; Close
+            Session 'setup'; Open; Start-Sleep 5; Tab 'Setup'; Shot 'setup'; Close
           } catch { Write-Host "::error title=app::$($_.Exception.Message) line $($_.InvocationInfo.ScriptLineNumber)" }
-          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-4) } -ErrorAction SilentlyContinue | ? { $_.Message -match 'Curvo' } | Select-Object -First 2 | % { Write-Host "::error title=crash::$($_.Message -replace '\r?\n',' ')" }
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-6) } -ErrorAction SilentlyContinue | ? { $_.Message -match 'Curvo' } | Select-Object -First 2 | % { Write-Host "::error title=crash::$($_.Message -replace '\r?\n',' ')" }
           exit 0
+      - name: Hand the captures back
+        run: |
+          New-Item -ItemType Directory -Force ..\tmp-shots\out | Out-Null
+          Copy-Item C:\s\out\*.png ..\tmp-shots\out
+          git config user.name 'github-actions[bot]'; git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add ..\tmp-shots; git commit -q -m 'Temporary panel captures'; git push
