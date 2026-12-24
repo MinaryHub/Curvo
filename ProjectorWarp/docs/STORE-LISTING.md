@@ -13,9 +13,10 @@ straight on curved walls, pillars, and arches.
 
 Point a projector at a curved surface and everything bends: text stretches,
 edges bow, and grids fall apart. Curvo fixes it before the light leaves the
-projector. You drag a handful of control points until the picture lines up with
-the wall in front of you, and the corrected image is what gets projected — no
-re-authored content, no external scaler, no special hardware.
+projector. You pick the shape closest to your surface, drag a handful of control
+points until the picture lines up with the wall in front of you, and the
+corrected image is what gets projected — no re-authored content, no external
+scaler, no special hardware.
 
 There are two ways to feed it.
 
@@ -26,14 +27,19 @@ alive on screen.
 Window capture — capture any app that is already running on your PC and project
 that instead.
 
-Either source is corrected in two stages: a four-corner keystone to square the
-frame, then a Bezier surface — a 3x3 up to 6x6 grid of control points — to bend
-it around the curve. Built-in test patterns (grid, checkerboard, rings, color
-bars) make the alignment easy; hide them when you are done.
+Either source can be bent in several ways at once. Eleven surface shapes — curved
+wall, arch, dome, room corner, ceiling fold, fan, wave and more — do most of the
+work with a few sliders. A grid of 2x2 up to 12x12 control points handles the
+rest, and corner pin, keystone, scale and rotation place the result. You can also
+crop, zoom, turn, flip or repeat the picture without touching the alignment.
+Built-in test patterns (grid, checkerboard, rings, color bars) make the alignment
+easy; hide them when you are done.
 
-Everything stays on the GPU. Video is hardware-decoded through Media Foundation,
-capture arrives through Windows Graphics Capture, and frames are never copied
-down to the CPU, so a full-screen source keeps running smoothly while you go on
+Edit on the projected picture itself or in the live preview on your own monitor.
+
+The projected picture stays on the GPU from start to finish. Video is
+hardware-decoded through Media Foundation and capture arrives through Windows
+Graphics Capture, so a full-screen source keeps running smoothly while you go on
 using your main monitor.
 
 Save an alignment as a preset and Curvo restores it the next time it starts.
@@ -57,14 +63,17 @@ GOOD TO KNOW
 ## Product features
 
 - Real-time warping for curved walls, pillars, and arches
-- Two-stage correction: four-corner keystone plus a Bezier surface
-- 3x3 to 6x6 control points, with adjustable 16x16 to 128x128 tessellation
+- Eleven surface shapes that can be combined, from curved walls to room corners
+- 2x2 to 12x12 control points with Bezier, smooth, or straight interpolation
+- Corner pin, keystone, scale, rotation, and slant
+- Crop, zoom, turn, flip, repeat, and kaleidoscope for the picture itself
+- Live preview you can edit directly, with symmetry and multi-selection
 - Built-in playback of video, PDF, PowerPoint, and images — no external player
 - Hardware-decoded video with audio, looping, seeking, and pause
 - Or capture any running window and project that
-- Fully GPU-resident Direct3D 11 pipeline — frames never touch the CPU
+- Direct3D 11 pipeline that keeps the projected picture on the GPU
 - Alignment test patterns: grid, checkerboard, rings, color bars, solid fields
-- Brightness, contrast, and gamma correction
+- Brightness, contrast, gamma, saturation, hue, and per-channel correction
 - Edge blending for multi-projector setups
 - Presets saved as JSON, with the last session restored automatically
 - Launch at logon and start projecting automatically for unattended displays

@@ -510,7 +510,9 @@ if (graphics is not null)
             deck.Load(images, "images");
             bool first = deck.CurrentTexture is not null && NotBlank(graphics, deck.CurrentTexture);
             bool advanced = deck.Next() && deck.CurrentIndex == 1 && deck.CurrentTexture is not null;
-            bool wrapped = deck.Next() && deck.CurrentIndex == 0;
+            bool wrapped = true;
+            for (int i = 1; i < images.Count; i++) wrapped &= deck.Next(); // 끝까지 넘기면 처음으로 돌아온다
+            wrapped &= deck.CurrentIndex == 0;
             Check(images.Count >= 2 && first && advanced && wrapped,
                 $"image slides load and advance ({images.Count} slides, {deck.CurrentSize.Width}x{deck.CurrentSize.Height})");
         }
@@ -654,9 +656,10 @@ if (graphics is not null && monitors.Count > 0 && args.FirstOrDefault(File.Exist
         engine.StartOutput(monitors[^1]);
         engine.StartVideo(loopClip, loop: true, volume: 0.0);
 
-        // 첫 프레임이 나올 때까지 기다린다.
-        var ready = DateTime.UtcNow + TimeSpan.FromSeconds(8);
-        while (DateTime.UtcNow < ready && engine.RenderCount == 0) Thread.Sleep(20);
+        // 동영상의 첫 프레임이 나올 때까지 기다린다. 그리기 횟수로 판단하면 안 된다.
+        // 출력을 켤 때 빈 화면을 먼저 한 번 그리므로, 파일을 여는 동안을 재게 된다.
+        var ready = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < ready && engine.Video?.FrameTexture is null) Thread.Sleep(20);
 
         long before = engine.RenderCount;
         var window = Stopwatch.StartNew();
